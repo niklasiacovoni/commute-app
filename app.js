@@ -1,7 +1,7 @@
 // Pendla. Start screen with From and To, search as you type, when to travel, the trips found,
 // and one trip in detail with its map. The map is loaded only when a trip is opened.
 
-import { formatDistance } from './src/geo.js';
+import { distance, formatDistance } from './src/geo.js';
 import { describeModes } from './src/stops.js';
 import { settings } from './src/store.js';
 import { sl } from './src/providers/sl.js';
@@ -11,8 +11,10 @@ import { lineColour } from './src/lines.js';
 import { icon } from './src/icons.js';
 import { MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
 import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
+import { CALLS_A_DAY, callsToday, getTrafiklabKey, setTrafiklabKey, trafiklab } from './src/providers/trafiklab.js';
+import { findVehicle, matchRide, rideToFollow } from './src/vehicles.js';
 
-export const VERSION = '0.7';
+export const VERSION = '0.8';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -20,6 +22,10 @@ const REFRESH_EVERY = 60000; // an open list of trips "now" is fetched again thi
 const LONGEST_WALK_SHOWN = 30; // minutes: a way on foot longer than this is not offered as a trip
 const POSITION_FRESH = 30000;
 const STOCKHOLM = { lat: 59.3293, lon: 18.0686 };
+const VEHICLE_EVERY = 10000; // how often the vehicle's position is fetched while its trip is open
+const MATCH_EVERY = 90000; // how often the feed is asked which trip a ride is, until it is found
+const VEHICLE_FROM = 45 * 60000; // a ride further away than this is not looked for yet
+const VEHICLE_IN_VIEW = 12000; // metres: a vehicle nearer the trip than this is brought into the map's view
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, className, text) => {
@@ -61,6 +67,10 @@ const state = {
   follow: true,
   heading: 'off', // 'off' | 'asking' | 'on' | 'denied' | 'unsupported'
   headingSeen: false,
+  vehicle: null, // what is known about the vehicle of the ride being followed, see followVehicle
+  vehicleRun: 0,
+  vehicleTimer: null,
+  vehicleShown: '',
 };
 
 /* ---------- Getting around ---------- */
@@ -572,6 +582,11 @@ function rideLeg(leg, index) {
   if (leg.cancelled) head.append(el('span', 'cancelled', 'Inställd'));
   body.append(head);
 
+  if (state.vehicle && state.vehicle.index === index) {
+    const words = vehicleWords();
+    if (words) body.append(el('p', state.vehicle.status === 'found' ? 'leg-live on' : 'leg-live', words));
+  }
+
   body.append(callRow(leg.dep, leg.depPlanned, leg.from.name, leg.platform ? `${PLATFORM_WORD[leg.mode] || 'Läge'} ${leg.platform}` : ''));
 
   const between = leg.stops.slice(1, -1);
@@ -691,6 +706,7 @@ async function showTripMap() {
     $('map-note').hidden = true;
     $('b-locate').hidden = false;
     drawTripOnMap(true);
+    showVehicle();
     return;
   }
   if (state.mapStarting) return;
@@ -723,7 +739,10 @@ async function showTripMap() {
     $('map-note').hidden = true;
     $('b-locate').hidden = false;
     $('b-locate').classList.toggle('on', state.follow);
-    if (state.screen === 'trip') drawTripOnMap(true);
+    if (state.screen === 'trip') {
+      drawTripOnMap(true);
+      showVehicle();
+    }
   } catch {
     mapNote('Kartan kunde inte laddas.', 'Försök igen', showTripMap);
   } finally {
@@ -781,15 +800,155 @@ function keepTripFresh() {
   state.tripTimer = setTimeout(refreshTrip, REFRESH_EVERY);
 }
 
+/* ---------- The vehicle of the ride ---------- */
+
+const VEHICLE_NOUN = { metro: 'Tåget', train: 'Tåget', tram: 'Vagnen', bus: 'Bussen', ship: 'Båten', ferry: 'Färjan' };
+
+// What is said under the ride about its vehicle.
+function vehicleWords() {
+  const follow = state.vehicle;
+  if (!follow || !state.trip) return '';
+  const ride = state.trip.legs[follow.index];
+  if (!ride) return '';
+  const noun = VEHICLE_NOUN[ride.mode] || 'Fordonet';
+  const found = follow.found;
+  switch (follow.status) {
+    case 'looking': return 'Letar efter fordonet…';
+    case 'nokey': return 'Lägg in en Trafiklab-nyckel i inställningarna för att se var fordonet är.';
+    case 'early': return 'Var fordonet är visas när det är mindre än 45 min kvar.';
+    case 'waiting': return `${noun} har inte börjat den här turen än.`;
+    case 'unknown': return 'SL sänder ingen position för den här turen.';
+    case 'nopos': return `${noun} sänder ingen position just nu.`;
+    case 'limit': return 'Dagens gräns för positionshämtningar är nådd.';
+    case 'badkey': return 'Trafiklab godkände inte nyckeln. Kontrollera den i inställningarna.';
+    case 'error': return 'Positionen kunde inte hämtas just nu.';
+    case 'found': {
+      // Before you are on board: how far it is from your stop. After: how far to where you get off.
+      const onBoard = Date.now() >= ride.dep;
+      const target = onBoard ? ride.to : ride.from;
+      const far = hasSpot(target) ? formatDistance(distance(found.lat, found.lon, target.lat, target.lon)) : '';
+      const where = far ? `${noun} är ${far} från ${target.name}` : `${noun} syns på kartan`;
+      const old = found.time && Date.now() - found.time > 60000 ? ` · position från ${clock(found.time)}` : '';
+      return where + old;
+    }
+    default: return '';
+  }
+}
+
+function showVehicle() {
+  const follow = state.vehicle;
+  const ride = follow && state.trip ? state.trip.legs[follow.index] : null;
+  if (state.map) {
+    state.map.setVehicle(
+      follow && follow.status === 'found' && ride
+        ? {
+            lat: follow.found.lat,
+            lon: follow.found.lon,
+            colour: lineColour(ride.mode, ride.line, ride.lineName),
+            icon: icon(ride.mode, 16),
+            line: ride.line,
+            label: `${VEHICLE_NOUN[ride.mode] || 'Fordonet'}, linje ${ride.line}`,
+          }
+        : null,
+    );
+  }
+  // The first time the vehicle is found the map zooms out to take it in, unless you have moved the map
+  // yourself or it is too far away to be worth the lost detail.
+  if (state.map && follow && follow.status === 'found' && !follow.fitted && state.follow) {
+    follow.fitted = true;
+    const points = tripPoints(state.trip);
+    const near = points.some((point) => distance(point.lat, point.lon, follow.found.lat, follow.found.lon) < VEHICLE_IN_VIEW);
+    if (near) state.map.show([...points, { lat: follow.found.lat, lon: follow.found.lon }]);
+  }
+  // The steps are drawn again only when the words change, not on every position.
+  const words = `${follow ? follow.index : ''}|${vehicleWords()}`;
+  if (words !== state.vehicleShown) {
+    state.vehicleShown = words;
+    renderTrip();
+  }
+}
+
+/**
+ * Follows the vehicle of the first ride that has not arrived yet, while its trip is open.
+ * Once per ride it asks the feed which trip the ride is (a bigger file), then fetches the positions
+ * (a small one) every ten seconds. Nothing is fetched without a key, in the background, or past the daily ceiling.
+ */
+async function followVehicle() {
+  clearTimeout(state.vehicleTimer);
+  state.vehicleTimer = null;
+  const run = ++state.vehicleRun;
+  if (!state.trip || state.screen !== 'trip' || document.hidden) return;
+
+  const next = rideToFollow(state.trip, Date.now());
+  if (!next) {
+    state.vehicle = null;
+    showVehicle();
+    return;
+  }
+  const key = next.ride.tripId || `ride-${next.index}`;
+  if (!state.vehicle || state.vehicle.key !== key) {
+    state.vehicle = { key, index: next.index, tripIds: [], known: null, askedAt: 0, status: 'looking', found: null };
+  }
+  const follow = state.vehicle;
+  follow.index = next.index;
+  let again = VEHICLE_EVERY;
+  showVehicle(); // says "looking" at once, before the first answer
+
+  if (!getTrafiklabKey()) {
+    follow.status = 'nokey';
+    again = null;
+  } else if (next.ride.dep - Date.now() > VEHICLE_FROM) {
+    follow.status = 'early';
+    again = 60000;
+  } else {
+    try {
+      if (follow.tripIds.length === 0 && Date.now() - follow.askedAt >= MATCH_EVERY) {
+        const match = matchRide(next.ride, await trafiklab.tripUpdates());
+        if (run !== state.vehicleRun) return;
+        follow.askedAt = Date.now();
+        follow.tripIds = match.tripIds;
+        follow.known = match.known;
+      }
+      if (follow.tripIds.length) {
+        const found = findVehicle(await trafiklab.vehicles(), follow.tripIds);
+        if (run !== state.vehicleRun) return;
+        follow.found = found;
+        follow.status = found ? 'found' : 'nopos';
+      } else {
+        follow.found = null;
+        follow.status = follow.known === 0 ? 'unknown' : 'waiting';
+      }
+    } catch (problem) {
+      if (run !== state.vehicleRun) return;
+      follow.found = null;
+      follow.status = problem.limit ? 'limit' : problem.badKey ? 'badkey' : problem.noKey ? 'nokey' : 'error';
+      again = problem.limit || problem.badKey || problem.noKey ? null : 30000;
+    }
+  }
+
+  showVehicle();
+  if (again !== null && state.screen === 'trip' && !document.hidden) state.vehicleTimer = setTimeout(followVehicle, again);
+}
+
+function stopFollowingVehicle() {
+  clearTimeout(state.vehicleTimer);
+  state.vehicleTimer = null;
+  state.vehicleRun += 1; // an answer still on its way is dropped
+}
+
 function enterTrip() {
+  state.vehicle = null;
+  state.vehicleShown = '';
   renderTrip();
   showTripMap();
   watchPosition();
   keepTripFresh();
+  followVehicle();
 }
 
 function leaveTrip() {
   stopWatchingPosition();
+  stopFollowingVehicle();
   clearTimeout(state.tripTimer);
   state.tripTimer = null;
 }
@@ -830,7 +989,9 @@ function locate() {
   $('b-locate').classList.add('on');
   if (!state.map || !state.trip) return;
   const points = tripPoints(state.trip);
-  state.map.show(state.position ? [state.position, ...points] : points);
+  if (state.position) points.unshift(state.position);
+  if (state.vehicle && state.vehicle.status === 'found') points.push({ lat: state.vehicle.found.lat, lon: state.vehicle.found.lon });
+  state.map.show(points);
 }
 
 /* ---------- Settings ---------- */
@@ -844,6 +1005,7 @@ function keyError(text) {
 
 function showSettingsFacts() {
   $('f-loads').textContent = `${mapLoadsToday()} av ${MAP_LOADS_A_DAY}`;
+  $('f-calls').textContent = `${callsToday()} av ${CALLS_A_DAY}`;
   showHeadingFact();
   $('f-latest').textContent = String(state.latest.length);
   $('b-latest-clear').hidden = state.latest.length === 0;
@@ -886,8 +1048,6 @@ function saveKey() {
 
 /* The key for live vehicle positions (Trafiklab). Kept on the phone like the map key. */
 
-export const getTrafiklabKey = () => (settings.get('trafiklabKey', '') || '').trim();
-
 function trafiklabKeyError(text) {
   $('tl-key-error').textContent = text || '';
   $('tl-key-error').hidden = !text;
@@ -913,8 +1073,9 @@ function saveTrafiklabKey() {
     trafiklabKeyError('Det ser inte ut som en hel nyckel. Kontrollera att allt kom med.');
     return;
   }
-  settings.set('trafiklabKey', value);
+  setTrafiklabKey(value);
   showTrafiklabKey();
+  if (state.screen === 'trip') followVehicle();
 }
 
 function isInstalled() {
@@ -984,7 +1145,7 @@ function startSettings() {
     $('b-tl-show').setAttribute('aria-pressed', String(reveal));
   });
   $('b-tl-remove').addEventListener('click', () => {
-    settings.remove('trafiklabKey');
+    setTrafiklabKey('');
     showTrafiklabKey();
   });
   $('b-latest-clear').addEventListener('click', () => {
@@ -1054,6 +1215,7 @@ function start() {
     } else if (state.screen === 'trip') {
       watchPosition();
       refreshTrip();
+      followVehicle();
     }
   });
 }

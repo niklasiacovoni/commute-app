@@ -140,6 +140,8 @@ function stopsFromSequence(sequence) {
   return (sequence || [])
     .map((stop) => ({
       name: shortName(stop),
+      // The stop area's id (9021…): what the live vehicle feed knows the stop by, see src/vehicles.js.
+      area: (stop.parent && stop.parent.id) || '',
       ...(spot(stop.coord) || {}),
       time: time(stop.departureTimeEstimated) || time(stop.arrivalTimeEstimated) || time(stop.departureTimePlanned) || time(stop.arrivalTimePlanned),
     }))

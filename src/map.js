@@ -92,7 +92,7 @@ export function markerClass(maps) {
 
 /**
  * Creates the map in `element`. Rejects if the script cannot be loaded.
- * Returns { setUser, setHeading, drawTrip, setStops, setRoute, show, panTo, onUserDrag }.
+ * Returns { setUser, setHeading, drawTrip, setVehicle, setStops, setRoute, show, panTo, onUserDrag }.
  */
 export async function createMap(element, { lat, lon, zoom = 15 }) {
   const key = getKey();
@@ -121,6 +121,7 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
   let routeLine = null;
   let tripLines = [];
   let tripDots = [];
+  let vehicleMarker = null;
   const dragListeners = new Set();
   map.addListener('dragstart', () => dragListeners.forEach((callback) => callback()));
 
@@ -209,6 +210,33 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
           marker.setMap(map);
           return marker;
         });
+    },
+
+    /**
+     * Shows where a vehicle is, moves it, or removes it with null.
+     * vehicle: { lat, lon, colour, icon (SVG markup of the app's own), line, label }
+     */
+    setVehicle(vehicle) {
+      if (!vehicle) {
+        if (vehicleMarker) vehicleMarker.setMap(null);
+        vehicleMarker = null;
+        return;
+      }
+      if (!vehicleMarker) {
+        const node = document.createElement('div');
+        node.className = 'vehicle';
+        vehicleMarker = new HtmlMarker(vehicle.lat, vehicle.lon, node);
+        vehicleMarker.setMap(map);
+      }
+      const node = vehicleMarker.element;
+      const holder = document.createElement('span');
+      holder.innerHTML = vehicle.icon;
+      const line = document.createElement('span');
+      line.textContent = vehicle.line;
+      node.replaceChildren(...holder.childNodes, line);
+      node.style.background = vehicle.colour;
+      node.setAttribute('aria-label', vehicle.label);
+      vehicleMarker.moveTo(vehicle.lat, vehicle.lon);
     },
 
     /** Draws a route as a line, or removes it with null. path: [{ lat, lon }]. */

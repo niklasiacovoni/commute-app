@@ -543,6 +543,11 @@ h1, h2, h3, p { margin: 0; }
 .stops li { display: flex; gap: 10px; color: var(--muted); font-size: 15px; }
 .stops time { flex: none; min-width: 48px; font-variant-numeric: tabular-nums; }
 
+/* Where the vehicle is, in words, under the ride it belongs to. */
+.leg-live { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+.leg-live.on { color: var(--text); font-weight: 600; }
+.leg-live.on::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+
 .notice { display: flex; gap: 8px; margin-top: 4px; padding: 10px 12px; border-radius: var(--radius); background: var(--field); font-size: 14px; }
 .notice .icon { margin-top: 1px; color: var(--warn); }
 
@@ -583,6 +588,23 @@ h1, h2, h3, p { margin: 0; }
   border: 2px solid var(--ink);
   border-radius: 50%;
   background: #ffffff;
+}
+
+/* The vehicle itself: the line's colour, its icon and its number. */
+.vehicle {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 8px 0 5px;
+  border: 2px solid #ffffff;
+  border-radius: 14px;
+  color: #ffffff;
+  font: 700 13px/1 var(--sans);
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  z-index: 2;
 }
 
 .dot.change { width: 16px; height: 16px; margin: -8px 0 0 -8px; border-width: 4px; }
