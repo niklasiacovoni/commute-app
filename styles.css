@@ -579,6 +579,11 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 .field input::placeholder { color: var(--muted); }
 
 .error { margin-top: 8px; color: var(--danger); font-size: 14px; }
+.note.first { margin-top: 0; }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 8px; font-size: 15px; }
+.check input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+/* A question before something is replaced. */
+.confirm { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); font-size: 14.5px; }
 .note { margin-top: 12px; color: var(--muted); font-size: 13.5px; }
 .note a { color: inherit; }
 .group .actions { margin-top: 12px; padding: 0; }

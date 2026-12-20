@@ -209,6 +209,29 @@
         </div>
       </section>
 
+      <section class="group" aria-labelledby="g-backup">
+        <h3 id="g-backup">Flytta till en annan telefon</h3>
+        <p class="note first">Spara dina sparade resor och senaste platser i en fil, och läs in filen i Pendla på en annan telefon.</p>
+        <label class="check">
+          <input id="i-backup-keys" type="checkbox">
+          <span>Ta med nycklarna i filen</span>
+        </label>
+        <p id="backup-keys-note" class="note" hidden>Filen innehåller då dina två nycklar i klartext. Dela den inte med någon.</p>
+        <div class="actions">
+          <button id="b-backup-save" class="button primary" type="button">Spara till fil</button>
+          <button id="b-backup-open" class="button" type="button">Läs in från fil</button>
+        </div>
+        <input id="i-backup-file" class="sr-only" type="file" accept=".json,application/json" tabindex="-1" aria-hidden="true">
+        <p id="backup-status" class="note" role="status" hidden></p>
+        <div id="backup-confirm" class="confirm" hidden>
+          <p id="backup-found"></p>
+          <div class="actions">
+            <button id="b-backup-use" class="button primary" type="button">Läs in</button>
+            <button id="b-backup-cancel" class="button" type="button">Avbryt</button>
+          </div>
+        </div>
+      </section>
+
       <section class="group" aria-labelledby="g-about">
         <h3 id="g-about">Om appen</h3>
         <dl class="facts">

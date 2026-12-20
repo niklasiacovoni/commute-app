@@ -15,8 +15,9 @@ import { CALLS_A_DAY, callsToday, getTrafiklabKey, setTrafiklabKey, trafiklab } 
 import { findVehicle, matchRide, rideToFollow } from './src/vehicles.js';
 import { tripTrouble } from './src/trouble.js';
 import { countdown } from './src/countdown.js';
+import { describeBackup, makeBackup, readBackup } from './src/backup.js';
 
-export const VERSION = '0.12';
+export const VERSION = '0.13';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -1309,6 +1310,8 @@ function openSettings() {
   $('b-key-show').setAttribute('aria-pressed', 'false');
   $('b-key-remove').hidden = !getKey();
   keyError('');
+  backupStatus('');
+  showBackupQuestion(null);
   showTrafiklabKey();
   showSettingsFacts();
   const dialog = $('settings');
@@ -1366,6 +1369,88 @@ function saveTrafiklabKey() {
   setTrafiklabKey(value);
   showTrafiklabKey();
   if (state.screen === 'trip') followVehicle();
+}
+
+/* ---------- Moving to another phone: everything in one file ---------- */
+
+let backupFound = null; // what the file just picked holds, until you say yes or no
+
+function backupStatus(text) {
+  $('backup-status').textContent = text || '';
+  $('backup-status').hidden = !text;
+}
+
+function showBackupQuestion(found) {
+  backupFound = found;
+  $('backup-confirm').hidden = !found;
+  if (found) $('backup-found').textContent = `Filen har ${describeBackup(found)}. Sparade resor och senaste platser i appen ersätts${found.keys.google || found.keys.trafiklab ? ', och nycklarna som finns i filen läggs in' : ''}.`;
+}
+
+async function saveBackup() {
+  showBackupQuestion(null);
+  const withKeys = $('i-backup-keys').checked;
+  const backup = makeBackup({ saved: state.saved, latest: state.latest, googleKey: getKey(), trafiklabKey: getTrafiklabKey(), withKeys, madeAt: Date.now(), appVersion: VERSION });
+  const file = new File([JSON.stringify(backup, null, 1)], `pendla-${today()}.json`, { type: 'application/json' });
+  // On a phone the share sheet is the way to "Spara i Filer"; elsewhere the file is downloaded.
+  const touch = window.matchMedia('(pointer: coarse)').matches;
+  if (touch && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      backupStatus('Filen är delad. Välj Spara i Filer för att behålla den.');
+      return;
+    } catch (problem) {
+      if (problem.name === 'AbortError') return;
+    }
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = file.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  backupStatus(`Filen ${file.name} är sparad bland dina hämtade filer.`);
+}
+
+async function pickedBackup() {
+  const input = $('i-backup-file');
+  const file = input.files && input.files[0];
+  input.value = ''; // so the same file can be picked again
+  if (!file) return;
+  backupStatus('');
+  if (file.size > 500000) {
+    showBackupQuestion(null);
+    backupStatus('Filen är för stor för att vara en fil från Pendla.');
+    return;
+  }
+  const found = readBackup(await file.text());
+  if (!found.ok) {
+    showBackupQuestion(null);
+    backupStatus({ notjson: 'Det där är ingen fil från Pendla.', notpendla: 'Det där är ingen fil från Pendla.', newer: 'Filen kommer från en nyare version av Pendla. Uppdatera appen först.' }[found.problem]);
+    return;
+  }
+  showBackupQuestion(found);
+}
+
+function useBackup() {
+  const found = backupFound;
+  if (!found) return;
+  state.saved = found.saved;
+  state.latest = found.latest;
+  state.savedNext = new Map();
+  state.removed = null;
+  storeSaved();
+  settings.set('latestPlaces', state.latest);
+  if (found.keys.google) setKey(found.keys.google);
+  if (found.keys.trafiklab) setTrafiklabKey(found.keys.trafiklab);
+  showBackupQuestion(null);
+  backupStatus(`Inläst: ${describeBackup(found)}.`);
+  // The settings screen and the start screen under it show what was read in.
+  $('i-key').value = getKey();
+  $('b-key-remove').hidden = !getKey();
+  showTrafiklabKey();
+  showSettingsFacts();
+  if (state.screen === 'start') renderStart();
 }
 
 function isInstalled() {
@@ -1443,6 +1528,13 @@ function startSettings() {
     settings.set('latestPlaces', []);
     showSettingsFacts();
   });
+
+  $('i-backup-keys').addEventListener('change', () => { $('backup-keys-note').hidden = !$('i-backup-keys').checked; });
+  $('b-backup-save').addEventListener('click', saveBackup);
+  $('b-backup-open').addEventListener('click', () => $('i-backup-file').click());
+  $('i-backup-file').addEventListener('change', pickedBackup);
+  $('b-backup-use').addEventListener('click', useBackup);
+  $('b-backup-cancel').addEventListener('click', () => showBackupQuestion(null));
 
   $('f-version').textContent = VERSION;
   $('f-installed').textContent = isInstalled() ? 'Ja' : 'Nej, öppnad i webbläsaren';
