@@ -13,8 +13,9 @@ import { MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKe
 import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
 import { CALLS_A_DAY, callsToday, getTrafiklabKey, setTrafiklabKey, trafiklab } from './src/providers/trafiklab.js';
 import { findVehicle, matchRide, rideToFollow } from './src/vehicles.js';
+import { tripTrouble } from './src/trouble.js';
 
-export const VERSION = '0.10';
+export const VERSION = '0.11';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -831,10 +832,23 @@ function rideCard(leg, index) {
   return card;
 }
 
+// Back to the list, searched again from now: what the trouble notice offers.
+function otherTrips() {
+  state.when = { mode: 'now' };
+  state.tripsState = 'idle'; // so the list is searched again, not shown as it was
+  history.back();
+}
+
 // Between two cards: how long you wait or walk, and what you change to.
 function transferRow(minutes, ride) {
   const row = el('div', 'transfer');
-  row.append(el('span', 'transfer-time', minutes >= 1 ? `${minutes} min` : ''), iconEl('down', 20), el('span', '', `Byte till ${(RIDE_WORD[ride.mode] || 'nästa linje').toLowerCase()}`));
+  const missed = minutes < 0;
+  if (missed) row.classList.add('missed');
+  row.append(
+    el('span', 'transfer-time', minutes >= 1 ? `${minutes} min` : ''),
+    iconEl('down', 20),
+    el('span', '', missed ? 'Bytet hinns inte' : `Byte till ${(RIDE_WORD[ride.mode] || 'nästa linje').toLowerCase()}`),
+  );
   return row;
 }
 
@@ -847,6 +861,20 @@ function renderTrip() {
   const changes = el('span', 'summary-item');
   changes.append(iconEl('transfer', 22), document.createTextNode(trip.changes === 0 ? 'Inga byten' : trip.changes === 1 ? '1 byte' : `${trip.changes} byten`));
   $('trip-summary').replaceChildren(duration, changes);
+
+  // Late, cancelled, or a change that cannot be made: said plainly on top, with a way to other trips.
+  const trouble = tripTrouble(trip);
+  const alert = $('trip-alert');
+  alert.hidden = !trouble;
+  if (trouble) {
+    const others = el('button', 'button', 'Visa andra resor');
+    others.type = 'button';
+    others.addEventListener('click', otherTrips);
+    const words = el('div', 'alert-words');
+    words.append(iconEl('warning', 26), el('p', '', trouble.text));
+    alert.className = `card alert ${trouble.kind}`;
+    alert.replaceChildren(words, others);
+  }
 
   // As in the SL app: a card for the walk at each end and for every ride, and between two cards a line
   // saying how long the change takes. A walk between two rides is part of that change, not a card.

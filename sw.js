@@ -2,7 +2,7 @@
 // Network first: a new version shows the next time the app is opened with a connection.
 // Requests to other hosts (SL, Trafiklab, Google) are never touched.
 
-const CACHE = 'shell-v8';
+const CACHE = 'shell-v9';
 const SHELL = [
   './',
   'index.html',
@@ -20,6 +20,7 @@ const SHELL = [
   'src/icons.js',
   'src/gtfs-rt.js',
   'src/vehicles.js',
+  'src/trouble.js',
   'src/providers/trafiklab.js',
   'src/providers/sl.js',
   'src/providers/sl-data.js',
