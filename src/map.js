@@ -1,0 +1,172 @@
+// The Google map. Everything Google-specific lives in this file, so the map can be swapped later.
+//
+// Cost: one "map load" is counted each time a map is created, i.e. once per opening of the app.
+// Moving and zooming the map costs nothing. No other Google service is used.
+
+import { settings } from './store.js';
+
+/** A Maps Demo Key allows 100 map loads a day; at the limit the map pauses until the next day. */
+export const MAP_LOADS_A_DAY = 100;
+
+const KEY_NAME = 'googleKey';
+const LOADS_NAME = 'mapLoads';
+
+export const getKey = () => (settings.get(KEY_NAME, '') || '').trim();
+export const setKey = (key) => (key ? settings.set(KEY_NAME, key.trim()) : settings.remove(KEY_NAME));
+
+// Google's day turns over at midnight Pacific time.
+function googleDay() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+}
+
+export function mapLoadsToday() {
+  const saved = settings.get(LOADS_NAME, null);
+  return saved && saved.day === googleDay() ? saved.count : 0;
+}
+
+function countMapLoad() {
+  settings.set(LOADS_NAME, { day: googleDay(), count: mapLoadsToday() + 1 });
+}
+
+let loading = null;
+const authFailed = new Set();
+
+/** Called if Google refuses the key (wrong key, not allowed on this address, or the day's limit is used up). */
+export function onAuthFailure(callback) {
+  authFailed.add(callback);
+}
+
+function loadGoogle(key) {
+  if (!loading) {
+    loading = new Promise((resolve, reject) => {
+      window.gm_authFailure = () => authFailed.forEach((callback) => callback());
+      window.__pendlaMapsReady = () => resolve(window.google.maps);
+      const script = document.createElement('script');
+      const query = new URLSearchParams({
+        key,
+        v: 'weekly',
+        loading: 'async',
+        language: 'sv',
+        region: 'SE',
+        callback: '__pendlaMapsReady',
+      });
+      script.src = `https://maps.googleapis.com/maps/api/js?${query}`;
+      script.async = true;
+      script.onerror = () => reject(new Error('Kartan kunde inte laddas'));
+      document.head.appendChild(script);
+    });
+  }
+  return loading;
+}
+
+export function markerClass(maps) {
+  // A plain HTML element pinned to a point on the map. Needs no Map ID and no marker library.
+  return class HtmlMarker extends maps.OverlayView {
+    constructor(lat, lon, element) {
+      super();
+      this.position = new maps.LatLng(lat, lon);
+      this.element = element;
+      element.style.position = 'absolute';
+    }
+    onAdd() {
+      this.getPanes().overlayMouseTarget.appendChild(this.element);
+    }
+    draw() {
+      const projection = this.getProjection();
+      if (!projection) return;
+      const point = projection.fromLatLngToDivPixel(this.position);
+      if (!point) return;
+      this.element.style.left = `${point.x}px`;
+      this.element.style.top = `${point.y}px`;
+    }
+    onRemove() {
+      this.element.remove();
+    }
+    moveTo(lat, lon) {
+      this.position = new maps.LatLng(lat, lon);
+      this.draw();
+    }
+  };
+}
+
+/**
+ * Creates the map in `element`. Rejects if the script cannot be loaded.
+ * Returns { setUser, setStops, show, panTo, onUserDrag }.
+ */
+export async function createMap(element, { lat, lon, zoom = 15 }) {
+  const key = getKey();
+  if (!key) throw new Error('Ingen nyckel');
+
+  const maps = await loadGoogle(key);
+  const { Map } = await maps.importLibrary('maps');
+  await maps.importLibrary('core');
+  const HtmlMarker = markerClass(maps);
+
+  const map = new Map(element, {
+    center: { lat, lng: lon },
+    zoom,
+    disableDefaultUI: true,
+    gestureHandling: 'greedy',
+    clickableIcons: false,
+    keyboardShortcuts: false,
+  });
+  countMapLoad();
+
+  let userMarker = null;
+  let stopMarkers = [];
+  const dragListeners = new Set();
+  map.addListener('dragstart', () => dragListeners.forEach((callback) => callback()));
+
+  return {
+    setUser(userLat, userLon) {
+      if (userMarker) {
+        userMarker.moveTo(userLat, userLon);
+        return;
+      }
+      const dot = document.createElement('div');
+      dot.className = 'me';
+      dot.setAttribute('aria-label', 'Din plats');
+      userMarker = new HtmlMarker(userLat, userLon, dot);
+      userMarker.setMap(map);
+    },
+
+    /** stops: [{ id, lat, lon, letter, name }]. onPick(id) when one is tapped. */
+    setStops(stops, selectedId, onPick) {
+      stopMarkers.forEach((marker) => marker.setMap(null));
+      stopMarkers = stops.map((stop) => {
+        const pin = document.createElement('button');
+        pin.type = 'button';
+        pin.className = stop.id === selectedId ? 'pin on' : 'pin';
+        pin.textContent = stop.letter;
+        pin.setAttribute('aria-label', stop.name);
+        pin.addEventListener('click', () => onPick(stop.id));
+        const marker = new HtmlMarker(stop.lat, stop.lon, pin);
+        marker.setMap(map);
+        return marker;
+      });
+    },
+
+    /** Fits the given points in view, never closer than street level. */
+    show(points) {
+      if (points.length === 0) return;
+      if (points.length === 1) {
+        map.panTo({ lat: points[0].lat, lng: points[0].lon });
+        return;
+      }
+      const bounds = new maps.LatLngBounds();
+      points.forEach((point) => bounds.extend({ lat: point.lat, lng: point.lon }));
+      map.fitBounds(bounds, { top: 76, right: 56, bottom: 48, left: 56 });
+      maps.event.addListenerOnce(map, 'idle', () => {
+        if (map.getZoom() > 17) map.setZoom(17);
+      });
+    },
+
+    panTo(panLat, panLon) {
+      map.panTo({ lat: panLat, lng: panLon });
+    },
+
+    onUserDrag(callback) {
+      dragListeners.add(callback);
+    },
+  };
+}

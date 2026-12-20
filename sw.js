@@ -2,8 +2,22 @@
 // Network first: a new version shows the next time the app is opened with a connection.
 // Requests to other hosts (SL, Trafiklab, Google) are never touched.
 
-const CACHE = 'shell-v1';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icons/icon-180.png'];
+const CACHE = 'shell-v2';
+const SHELL = [
+  './',
+  'index.html',
+  'styles.css',
+  'motion.css',
+  'app.js',
+  'src/geo.js',
+  'src/stops.js',
+  'src/store.js',
+  'src/map.js',
+  'src/providers/sl.js',
+  'src/providers/sl-data.js',
+  'manifest.webmanifest',
+  'icons/icon-180.png',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

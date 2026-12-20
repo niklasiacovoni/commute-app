@@ -1,0 +1,10 @@
+{
+  "name": "commute-app",
+  "private": true,
+  "type": "module",
+  "description": "Pendla: a personal web app for getting around Stockholm. No dependencies and no build step.",
+  "scripts": {
+    "start": "node tools/serve.mjs",
+    "test": "node --test"
+  }
+}

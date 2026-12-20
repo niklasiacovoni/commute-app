@@ -1,8 +1,320 @@
-// Step 1: an empty shell that proves the app installs, keeps data and can read the phone's location.
+// Pendla. Step 2: the map, where you are, and the three nearest stops with what runs there.
 
-export const VERSION = '0.1';
+import { distance, formatDistance } from './src/geo.js';
+import { describeModes, nearestStops } from './src/stops.js';
+import { settings } from './src/store.js';
+import { sl } from './src/providers/sl.js';
+import { MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
+
+export const VERSION = '0.2';
+
+const NEAR_COUNT = 3;
+const MOVED_METRES = 20; // the list is worked out again once you have moved this far
+const STOCKHOLM = { lat: 59.3293, lon: 18.0686 };
 
 const $ = (id) => document.getElementById(id);
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+const state = {
+  stops: null,
+  stopsInfo: null,
+  stopsFailed: false,
+  position: null,
+  positionProblem: null, // 'denied' | 'unavailable' | 'unsupported'
+  near: [],
+  nearAt: null,
+  shown: '',
+  entered: false,
+  selected: null,
+  follow: true,
+  map: null,
+  watch: null,
+};
+
+/* ---------- The list ---------- */
+
+const LETTERS = { metro: 'T', train: 'J', tram: 'S', bus: 'B', ship: '≈', ferry: '≈' };
+const WAVES = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9c2 0 2 1.5 4.5 1.5S10 9 12 9s2 1.5 4.5 1.5S19 9 21 9M3 15c2 0 2 1.5 4.5 1.5S10 15 12 15s2 1.5 4.5 1.5S19 15 21 15"/></svg>';
+
+const letterFor = (stop) => LETTERS[stop.modes[0]] || '·';
+
+function badgeFor(stop) {
+  const badge = el('span', 'badge');
+  badge.setAttribute('aria-hidden', 'true');
+  const mode = stop.modes[0];
+  if (mode === 'ship' || mode === 'ferry') badge.innerHTML = WAVES;
+  else badge.textContent = letterFor(stop);
+  return badge;
+}
+
+function status(text, actionLabel, action) {
+  const box = el('div', 'status');
+  box.append(el('p', '', text));
+  if (actionLabel) {
+    const button = el('button', 'button', actionLabel);
+    button.type = 'button';
+    button.addEventListener('click', action);
+    box.append(button);
+  }
+  return box;
+}
+
+function renderNear() {
+  const box = $('near');
+  let signature;
+  let content;
+
+  if (!state.position && state.positionProblem === 'denied') {
+    signature = 'denied';
+    content = () => status('Appen får inte läsa din plats. Tillåt plats för Pendla i iPhonens inställningar.', 'Försök igen', startLocation);
+  } else if (!state.position && state.positionProblem === 'unsupported') {
+    signature = 'unsupported';
+    content = () => status('Den här webbläsaren kan inte läsa platsen.');
+  } else if (!state.position && state.positionProblem === 'unavailable') {
+    signature = 'unavailable';
+    content = () => status('Platsen gick inte att läsa just nu.', 'Försök igen', startLocation);
+  } else if (!state.position) {
+    signature = 'locating';
+    content = () => status('Söker din plats…');
+  } else if (!state.stops && state.stopsFailed) {
+    signature = 'stops-failed';
+    content = () => status('Hållplatserna kunde inte hämtas. Kontrollera nätet.', 'Försök igen', loadStops);
+  } else if (!state.stops) {
+    signature = 'stops-loading';
+    content = () => status('Hämtar hållplatser…');
+  } else if (state.near.length === 0) {
+    signature = 'none';
+    content = () => status('Inga hållplatser hittades.');
+  } else {
+    const stale = state.stopsInfo && state.stopsInfo.stale;
+    signature = `${state.selected}|${stale}|${state.near.map((stop) => `${stop.id}:${formatDistance(stop.metres)}`).join(',')}`;
+    content = () => {
+      const fragment = document.createDocumentFragment();
+      state.near.forEach((stop, index) => {
+        const row = el('button', stop.id === state.selected ? 'stop on' : 'stop');
+        row.type = 'button';
+        row.style.setProperty('--i', index);
+        row.setAttribute('aria-pressed', String(stop.id === state.selected));
+        const text = el('span', 'stop-text');
+        text.append(el('span', 'stop-name', stop.name));
+        const modes = describeModes(stop.modes);
+        if (modes) text.append(el('span', 'stop-modes', modes));
+        row.append(badgeFor(stop), text, el('span', 'stop-far', formatDistance(stop.metres)));
+        row.addEventListener('click', () => pickStop(stop.id));
+        fragment.append(row);
+      });
+      if (stale) {
+        fragment.append(el('p', 'stale', `Listan är från ${formatDay(state.stopsInfo.fetchedAt)}. Den uppdateras när nätet är tillbaka.`));
+      }
+      return fragment;
+    };
+  }
+
+  if (signature === state.shown) return; // nothing a person would see has changed
+  state.shown = signature;
+
+  const isList = state.near.length > 0 && state.stops && state.position;
+  // Arrive once, when the list first shows. Later updates just change in place.
+  box.classList.toggle('enter', isList && !state.entered);
+  if (isList) state.entered = true;
+  box.replaceChildren(content());
+}
+
+function workOutNear() {
+  if (!state.stops || !state.position) return false;
+  const { lat, lon } = state.position;
+  if (state.nearAt && state.near.length && distance(lat, lon, state.nearAt.lat, state.nearAt.lon) < MOVED_METRES) return false;
+  state.near = nearestStops(state.stops, lat, lon, NEAR_COUNT);
+  state.nearAt = { lat, lon };
+  if (!state.near.some((stop) => stop.id === state.selected)) state.selected = null;
+  return true;
+}
+
+function pickStop(id) {
+  state.selected = state.selected === id ? null : id;
+  state.follow = false;
+  $('b-locate').classList.remove('on');
+  renderNear();
+  syncMap(false);
+  const stop = state.near.find((candidate) => candidate.id === state.selected);
+  if (stop && state.map) state.map.panTo(stop.lat, stop.lon);
+}
+
+/* ---------- Stops ---------- */
+
+async function loadStops(options) {
+  state.stopsFailed = false;
+  renderNear();
+  try {
+    state.stopsInfo = await sl.stops(options);
+    state.stops = state.stopsInfo.stops;
+  } catch {
+    state.stopsFailed = !state.stops;
+  }
+  state.nearAt = null;
+  workOutNear();
+  renderNear();
+  syncMap(true);
+  showStopFacts();
+}
+
+/* ---------- Where you are ---------- */
+
+function onPosition(position) {
+  const { latitude: lat, longitude: lon } = position.coords;
+  state.position = { lat, lon };
+  state.positionProblem = null;
+  settings.set('lastPosition', { lat: Number(lat.toFixed(4)), lon: Number(lon.toFixed(4)) });
+  const changed = workOutNear();
+  renderNear();
+  if (state.map) state.map.setUser(lat, lon);
+  if (changed) syncMap(true);
+}
+
+function onPositionProblem(error) {
+  if (error.code === 1) state.positionProblem = 'denied';
+  else if (!state.position) state.positionProblem = 'unavailable';
+  renderNear();
+}
+
+function stopLocation() {
+  if (state.watch !== null) navigator.geolocation.clearWatch(state.watch);
+  state.watch = null;
+}
+
+function startLocation() {
+  if (!('geolocation' in navigator)) {
+    state.positionProblem = 'unsupported';
+    renderNear();
+    return;
+  }
+  stopLocation();
+  state.positionProblem = null;
+  renderNear();
+  state.watch = navigator.geolocation.watchPosition(onPosition, onPositionProblem, {
+    enableHighAccuracy: true,
+    maximumAge: 5000,
+    timeout: 20000,
+  });
+}
+
+/* ---------- The map ---------- */
+
+function mapNote(text, actionLabel, action) {
+  $('map-note-text').textContent = text;
+  const button = $('map-note-action');
+  button.hidden = !actionLabel;
+  button.textContent = actionLabel || '';
+  button.onclick = action || null;
+  $('map-note').hidden = false;
+  $('b-locate').hidden = true;
+}
+
+function syncMap(fit) {
+  if (!state.map) return;
+  if (state.position) state.map.setUser(state.position.lat, state.position.lon);
+  state.map.setStops(
+    state.near.map((stop) => ({ id: stop.id, lat: stop.lat, lon: stop.lon, name: stop.name, letter: letterFor(stop) })),
+    state.selected,
+    pickStop,
+  );
+  if (fit && state.follow) showAround();
+}
+
+function showAround() {
+  if (!state.map || !state.position) return;
+  state.map.show([state.position, ...state.near]);
+}
+
+async function startMap() {
+  if (state.map) return;
+  if (!getKey()) {
+    mapNote('Ingen karta än. Lägg in din Google-nyckel i inställningarna.', 'Öppna inställningar', openSettings);
+    return;
+  }
+  // The app holds itself to the daily limit too, so the count can never run past it.
+  if (mapLoadsToday() >= MAP_LOADS_A_DAY) {
+    mapNote(`Dagens ${MAP_LOADS_A_DAY} kartladdningar är slut. Kartan är tillbaka i morgon. Hållplatserna fungerar som vanligt.`);
+    return;
+  }
+  if (!navigator.onLine) {
+    mapNote('Ingen anslutning. Kartan visas när nätet är tillbaka.');
+    return;
+  }
+  try {
+    const centre = state.position || settings.get('lastPosition', null) || STOCKHOLM;
+    state.map = await createMap($('map'), centre);
+    $('map-note').hidden = true;
+    $('b-locate').hidden = false;
+    $('b-locate').classList.toggle('on', state.follow);
+    state.map.onUserDrag(() => {
+      state.follow = false;
+      $('b-locate').classList.remove('on');
+    });
+    syncMap(true);
+    showLoads();
+  } catch {
+    mapNote('Kartan kunde inte laddas.', 'Försök igen', () => location.reload());
+  }
+}
+
+onAuthFailure(() => {
+  state.map = null;
+  mapNote('Google godkände inte nyckeln, eller så är dagens kartladdningar slut.', 'Öppna inställningar', openSettings);
+});
+
+/* ---------- Settings ---------- */
+
+const formatDay = (time) => new Intl.DateTimeFormat('sv-SE', { day: 'numeric', month: 'short' }).format(new Date(time));
+const formatDateTime = (time) => new Intl.DateTimeFormat('sv-SE', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(time));
+const formatCount = (count) => new Intl.NumberFormat('sv-SE').format(count);
+
+function showLoads() {
+  $('f-loads').textContent = `${mapLoadsToday()} av ${MAP_LOADS_A_DAY}`;
+}
+
+function showStopFacts() {
+  $('f-stops').textContent = state.stops ? formatCount(state.stops.length) : 'Inga än';
+  $('f-stops-date').textContent = state.stopsInfo ? formatDateTime(state.stopsInfo.fetchedAt) : '–';
+}
+
+function keyError(text) {
+  $('key-error').textContent = text || '';
+  $('key-error').hidden = !text;
+}
+
+function openSettings() {
+  const input = $('i-key');
+  input.value = getKey();
+  input.type = 'password';
+  $('b-key-show').textContent = 'Visa';
+  $('b-key-show').setAttribute('aria-pressed', 'false');
+  $('b-key-remove').hidden = !getKey();
+  keyError('');
+  showLoads();
+  showStopFacts();
+  const dialog = $('settings');
+  if (!dialog.open) dialog.showModal();
+}
+
+function saveKey() {
+  const value = $('i-key').value.trim();
+  if (!value) {
+    keyError('Skriv in en nyckel först.');
+    return;
+  }
+  if (/\s/.test(value) || value.length < 20) {
+    keyError('Det ser inte ut som en hel nyckel. Kontrollera att allt kom med.');
+    return;
+  }
+  setKey(value);
+  location.reload(); // Google's script can only be started once per opening, so the page starts over with the new key
+}
 
 function isInstalled() {
   return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -10,80 +322,16 @@ function isInstalled() {
 
 // Kept on the phone from the very first opening, to see whether iOS ever clears a home-screen app's data.
 function firstOpened() {
-  const key = 'firstOpened';
-  let value = null;
-  try {
-    value = localStorage.getItem(key);
-    if (!value) {
-      value = new Date().toISOString();
-      localStorage.setItem(key, value);
-    }
-  } catch {
-    return null;
+  let value = settings.get('firstOpened', null);
+  if (!value) {
+    // Step 1 saved this as a plain string.
+    try {
+      value = localStorage.getItem('firstOpened');
+    } catch {}
+    if (!value || value.startsWith('"')) value = new Date().toISOString();
+    if (!settings.set('firstOpened', value)) return null;
   }
-  return new Date(value);
-}
-
-function formatDate(date) {
-  return new Intl.DateTimeFormat('sv-SE', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-}
-
-function showOnline() {
-  $('f-online').textContent = navigator.onLine ? 'Ansluten' : 'Ingen anslutning';
-}
-
-const PLACE_ERRORS = {
-  1: 'Du har inte tillåtit plats. Tillåt den för appen i iPhonens inställningar.',
-  2: 'Platsen gick inte att läsa just nu.',
-  3: 'Det tog för lång tid att hitta platsen. Försök igen.',
-};
-
-function testPlace() {
-  const out = $('f-place');
-  const button = $('b-place');
-  out.classList.remove('bad');
-
-  if (!('geolocation' in navigator)) {
-    out.textContent = 'Den här webbläsaren kan inte läsa platsen.';
-    out.classList.add('bad');
-    return;
-  }
-
-  button.disabled = true;
-  out.textContent = 'Söker…';
-
-  navigator.geolocation.getCurrentPosition(
-    (position) => {
-      const { latitude, longitude, accuracy } = position.coords;
-      out.textContent = `${latitude.toFixed(5)}, ${longitude.toFixed(5)} (± ${Math.round(accuracy)} m)`;
-      button.disabled = false;
-    },
-    (error) => {
-      out.textContent = PLACE_ERRORS[error.code] || 'Platsen gick inte att läsa.';
-      out.classList.add('bad');
-      button.disabled = false;
-    },
-    { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
-  );
-}
-
-function start() {
-  $('f-version').textContent = VERSION;
-
-  const installed = isInstalled();
-  $('f-installed').textContent = installed ? 'Ja' : 'Nej, öppnad i webbläsaren';
-  $('hint').hidden = installed;
-
-  const first = firstOpened();
-  $('f-first').textContent = first ? formatDate(first) : 'Kan inte spara på den här enheten';
-
-  showOnline();
-  window.addEventListener('online', showOnline);
-  window.addEventListener('offline', showOnline);
-
-  $('b-place').addEventListener('click', testPlace);
-
-  keepOfflineCopy();
+  return value;
 }
 
 // The service worker keeps a copy of the app's own files, so it opens without a network.
@@ -93,10 +341,83 @@ function keepOfflineCopy() {
     out.textContent = 'Nej, stöds inte här';
     return;
   }
-  navigator.serviceWorker.register('sw.js')
+  navigator.serviceWorker
+    .register('sw.js')
     .then(() => navigator.serviceWorker.ready)
-    .then(() => { out.textContent = 'Ja'; })
-    .catch(() => { out.textContent = 'Nej, kopian kunde inte sparas'; });
+    .then(() => {
+      out.textContent = 'Ja';
+    })
+    .catch(() => {
+      out.textContent = 'Nej, kopian kunde inte sparas';
+    });
+}
+
+function startSettings() {
+  $('b-settings').addEventListener('click', openSettings);
+  $('b-close').addEventListener('click', () => $('settings').close());
+  $('b-key-save').addEventListener('click', saveKey);
+  $('i-key').addEventListener('input', () => keyError(''));
+  $('i-key').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') saveKey();
+  });
+  $('b-key-show').addEventListener('click', () => {
+    const input = $('i-key');
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    $('b-key-show').textContent = show ? 'Dölj' : 'Visa';
+    $('b-key-show').setAttribute('aria-pressed', String(show));
+  });
+  $('b-key-remove').addEventListener('click', () => {
+    setKey('');
+    location.reload();
+  });
+  $('b-stops').addEventListener('click', async () => {
+    const button = $('b-stops');
+    button.disabled = true;
+    button.textContent = 'Hämtar…';
+    await loadStops({ force: true });
+    button.disabled = false;
+    button.textContent = state.stopsInfo && state.stopsInfo.stale ? 'Gick inte, försök igen' : 'Hämta igen';
+  });
+
+  $('f-version').textContent = VERSION;
+  $('f-installed').textContent = isInstalled() ? 'Ja' : 'Nej, öppnad i webbläsaren';
+  const first = firstOpened();
+  $('f-first').textContent = first ? formatDateTime(first) : 'Kan inte spara på den här enheten';
+}
+
+/* ---------- Start ---------- */
+
+function start() {
+  startSettings();
+  renderNear();
+
+  $('b-locate').addEventListener('click', () => {
+    state.follow = true;
+    $('b-locate').classList.add('on');
+    if (state.selected) {
+      state.selected = null;
+      renderNear();
+      syncMap(false);
+    }
+    showAround();
+  });
+
+  startMap();
+  loadStops();
+  startLocation();
+  keepOfflineCopy();
+
+  // Nothing is fetched or tracked while the app is in the background.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopLocation();
+    else startLocation();
+  });
+
+  window.addEventListener('online', () => {
+    startMap();
+    if (!state.stops || (state.stopsInfo && state.stopsInfo.stale)) loadStops();
+  });
 }
 
 start();

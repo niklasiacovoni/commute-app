@@ -45,6 +45,8 @@ try {
       title: document.title,
       version: document.getElementById('f-version')?.textContent,
       offlineRow: document.getElementById('f-offline')?.textContent ?? '(no row)',
+      mapNote: document.getElementById('map-note-text')?.textContent ?? null,
+      near: document.getElementById('near')?.innerText ?? null,
       sw: regs.map(r => ({ scope: r.scope, state: r.active && r.active.state })),
       cached,
     }, null, 1);

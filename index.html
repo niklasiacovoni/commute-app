@@ -14,48 +14,83 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="stylesheet" href="motion.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <main class="shell">
-    <header class="head">
-      <h1 id="app-name">Pendla</h1>
-      <p class="lead">Steg 1: ett tomt skal. Kartan kommer i nästa steg.</p>
+  <h1 class="sr-only">Pendla</h1>
+
+  <main class="stage">
+    <div id="map" class="map" role="application" aria-label="Karta"></div>
+
+    <div id="map-note" class="map-note" hidden>
+      <p id="map-note-text"></p>
+      <button id="map-note-action" class="button" type="button" hidden></button>
+    </div>
+
+    <button id="b-settings" class="round at-top" type="button" aria-label="Inställningar">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+    </button>
+    <button id="b-locate" class="round at-bottom" type="button" aria-label="Visa min plats" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.6" class="solid"/></svg>
+    </button>
+  </main>
+
+  <section class="sheet" aria-labelledby="near-title">
+    <h2 id="near-title" class="cap">Nära dig</h2>
+    <div id="near" class="near" aria-live="polite"></div>
+  </section>
+
+  <dialog id="settings" class="panel" aria-labelledby="settings-title">
+    <header class="panel-head">
+      <h2 id="settings-title">Inställningar</h2>
+      <button id="b-close" class="round flat" type="button" aria-label="Stäng">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
     </header>
 
-    <dl class="facts" aria-label="Status">
-      <div class="row">
-        <dt>Version</dt>
-        <dd id="f-version">–</dd>
-      </div>
-      <div class="row">
-        <dt>På hemskärmen</dt>
-        <dd id="f-installed">–</dd>
-      </div>
-      <div class="row">
-        <dt>Första öppning</dt>
-        <dd id="f-first">–</dd>
-      </div>
-      <div class="row">
-        <dt>Nätverk</dt>
-        <dd id="f-online">–</dd>
-      </div>
-      <div class="row">
-        <dt>Öppnas utan nät</dt>
-        <dd id="f-offline">Kontrollerar…</dd>
-      </div>
-      <div class="row">
-        <dt>Plats</dt>
-        <dd id="f-place" aria-live="polite">Inte testad</dd>
-      </div>
-    </dl>
+    <div class="panel-body">
+      <section class="group" aria-labelledby="g-map">
+        <h3 id="g-map">Karta</h3>
+        <label class="field">
+          <span>Google-nyckel</span>
+          <input id="i-key" type="password" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="AIza…">
+        </label>
+        <p id="key-error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button id="b-key-save" class="button primary" type="button">Spara nyckeln</button>
+          <button id="b-key-show" class="button" type="button" aria-pressed="false">Visa</button>
+          <button id="b-key-remove" class="button" type="button" hidden>Ta bort</button>
+        </div>
+        <p class="note">Nyckeln sparas bara på den här telefonen.</p>
+        <dl class="facts">
+          <div class="row"><dt>Kartladdningar i dag</dt><dd id="f-loads">–</dd></div>
+        </dl>
+      </section>
 
-    <button id="b-place" class="primary" type="button">Testa min plats</button>
+      <section class="group" aria-labelledby="g-stops">
+        <h3 id="g-stops">Hållplatser</h3>
+        <dl class="facts">
+          <div class="row"><dt>Sparade</dt><dd id="f-stops">–</dd></div>
+          <div class="row"><dt>Hämtade</dt><dd id="f-stops-date">–</dd></div>
+        </dl>
+        <div class="actions">
+          <button id="b-stops" class="button" type="button">Hämta igen</button>
+        </div>
+      </section>
 
-    <p id="hint" class="hint" hidden>
-      Lägg appen på hemskärmen: tryck på Dela i Safari och välj ”Lägg till på hemskärmen”.
-    </p>
-  </main>
+      <section class="group" aria-labelledby="g-about">
+        <h3 id="g-about">Om appen</h3>
+        <dl class="facts">
+          <div class="row"><dt>Version</dt><dd id="f-version">–</dd></div>
+          <div class="row"><dt>På hemskärmen</dt><dd id="f-installed">–</dd></div>
+          <div class="row"><dt>Första öppning</dt><dd id="f-first">–</dd></div>
+          <div class="row"><dt>Öppnas utan nät</dt><dd id="f-offline">Kontrollerar…</dd></div>
+        </dl>
+        <p class="note">Bygger på information från <a href="https://www.trafiklab.se" target="_blank" rel="noopener">Trafiklab.se</a> och SL.</p>
+      </section>
+    </div>
+  </dialog>
 
   <script type="module" src="app.js"></script>
 </body>
