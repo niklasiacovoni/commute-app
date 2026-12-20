@@ -83,9 +83,20 @@ function start() {
 
   $('b-place').addEventListener('click', testPlace);
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+  keepOfflineCopy();
+}
+
+// The service worker keeps a copy of the app's own files, so it opens without a network.
+function keepOfflineCopy() {
+  const out = $('f-offline');
+  if (!('serviceWorker' in navigator)) {
+    out.textContent = 'Nej, stöds inte här';
+    return;
   }
+  navigator.serviceWorker.register('sw.js')
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => { out.textContent = 'Ja'; })
+    .catch(() => { out.textContent = 'Nej, kopian kunde inte sparas'; });
 }
 
 start();
