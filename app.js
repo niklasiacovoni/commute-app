@@ -5,8 +5,9 @@ import { describeModes, nearestStops } from './src/stops.js';
 import { settings } from './src/store.js';
 import { sl } from './src/providers/sl.js';
 import { MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
+import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
 
-export const VERSION = '0.3';
+export const VERSION = '0.4';
 
 const NEAR_COUNT = 3;
 const MOVED_METRES = 20; // the list is worked out again once you have moved this far
@@ -38,6 +39,8 @@ const state = {
   watch: null,
   walk: null, // { stopId, from, status: 'loading' | 'ok' | 'approx', metres, seconds, path }
   walkToken: 0,
+  heading: 'off', // 'off' | 'asking' | 'on' | 'denied' | 'unsupported'
+  headingSeen: false,
 };
 
 /* ---------- The list ---------- */
@@ -285,6 +288,34 @@ function startLocation() {
   });
 }
 
+/* ---------- Which way you face ---------- */
+
+function showHeadingFact() {
+  const texts = {
+    off: mustAsk() ? 'Av. Tryck på platsknappen på kartan.' : 'Av',
+    asking: 'Frågar…',
+    on: state.headingSeen ? 'På' : 'På, väntar på kompassen',
+    denied: 'Nekad. Stäng appen helt och öppna den igen för att bli tillfrågad på nytt.',
+    unsupported: 'Stöds inte här',
+  };
+  $('f-heading').textContent = texts[state.heading];
+}
+
+// On an iPhone the question can only be asked straight from a tap, so this runs from the locate button.
+async function startHeading() {
+  if (state.heading !== 'off') return;
+  state.heading = 'asking';
+  const { status } = await watchHeading((degrees) => {
+    if (!state.headingSeen) {
+      state.headingSeen = true;
+      showHeadingFact();
+    }
+    if (state.map) state.map.setHeading(degrees);
+  });
+  state.heading = status;
+  showHeadingFact();
+}
+
 /* ---------- The map ---------- */
 
 function mapNote(text, actionLabel, action) {
@@ -381,6 +412,7 @@ function openSettings() {
   keyError('');
   showLoads();
   showStopFacts();
+  showHeadingFact();
   const dialog = $('settings');
   if (!dialog.open) dialog.showModal();
 }
@@ -476,6 +508,7 @@ function start() {
   renderNear();
 
   $('b-locate').addEventListener('click', () => {
+    startHeading();
     state.follow = true;
     $('b-locate').classList.add('on');
     if (state.selected) {
@@ -491,6 +524,8 @@ function start() {
   loadStops();
   startLocation();
   keepOfflineCopy();
+  if (!hasCompassEvents()) state.heading = 'unsupported';
+  else if (!mustAsk()) startHeading(); // phones that need no question start at once
 
   // Nothing is fetched or tracked while the app is in the background.
   document.addEventListener('visibilitychange', () => {

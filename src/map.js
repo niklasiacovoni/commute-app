@@ -4,6 +4,7 @@
 // Moving and zooming the map costs nothing. No other Google service is used.
 
 import { settings } from './store.js';
+import { turnTowards } from './heading.js';
 
 /** A Maps Demo Key allows 100 map loads a day; at the limit the map pauses until the next day. */
 export const MAP_LOADS_A_DAY = 100;
@@ -91,7 +92,7 @@ export function markerClass(maps) {
 
 /**
  * Creates the map in `element`. Rejects if the script cannot be loaded.
- * Returns { setUser, setStops, setRoute, show, panTo, onUserDrag }.
+ * Returns { setUser, setHeading, setStops, setRoute, show, panTo, onUserDrag }.
  */
 export async function createMap(element, { lat, lon, zoom = 15 }) {
   const key = getKey();
@@ -113,6 +114,9 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
   countMapLoad();
 
   let userMarker = null;
+  let beam = null;
+  let heading = null; // the latest compass reading, kept so a dot created later gets it at once
+  let beamTurn = 0;
   let stopMarkers = [];
   let routeLine = null;
   const dragListeners = new Set();
@@ -127,8 +131,26 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
       const dot = document.createElement('div');
       dot.className = 'me';
       dot.setAttribute('aria-label', 'Din plats');
+      beam = document.createElement('span');
+      beam.className = 'me-beam';
+      beam.hidden = true;
+      dot.appendChild(beam);
       userMarker = new HtmlMarker(userLat, userLon, dot);
       userMarker.setMap(map);
+      if (heading !== null) this.setHeading(heading);
+    },
+
+    /** Turns the beam on the dot to where the phone points: degrees clockwise from north, or null for none. */
+    setHeading(degrees) {
+      heading = degrees;
+      if (!beam) return;
+      if (degrees === null) {
+        beam.hidden = true;
+        return;
+      }
+      beamTurn = turnTowards(beamTurn, degrees);
+      beam.style.transform = `rotate(${beamTurn.toFixed(1)}deg)`;
+      beam.hidden = false;
     },
 
     /** stops: [{ id, lat, lon, letter, name }]. onPick(id) when one is tapped. */

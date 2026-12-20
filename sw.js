@@ -2,7 +2,7 @@
 // Network first: a new version shows the next time the app is opened with a connection.
 // Requests to other hosts (SL, Trafiklab, Google) are never touched.
 
-const CACHE = 'shell-v2';
+const CACHE = 'shell-v3';
 const SHELL = [
   './',
   'index.html',
@@ -13,6 +13,7 @@ const SHELL = [
   'src/stops.js',
   'src/store.js',
   'src/map.js',
+  'src/heading.js',
   'src/providers/sl.js',
   'src/providers/sl-data.js',
   'manifest.webmanifest',

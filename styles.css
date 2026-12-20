@@ -144,6 +144,24 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
   box-shadow: 0 0 0 1px var(--accent);
 }
 
+/* The way the phone points: a wedge behind the dot, turned by the compass. */
+.me-beam {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: -1;
+  width: 84px; height: 84px;
+  margin: -42px 0 0 -42px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.3;
+  clip-path: polygon(50% 50%, 21% 0, 79% 0);
+  pointer-events: none;
+  transition: transform 140ms linear;
+}
+
+.me-beam[hidden] { display: none; }
+
 .pin {
   display: grid;
   place-items: center;
