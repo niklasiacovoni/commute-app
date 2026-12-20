@@ -4,11 +4,14 @@
 //   id, name
 //   stops({ force })  ->  { stops, fetchedAt, stale }
 //   walk(from, to)    ->  { metres, seconds, path } or null when no walking route is known
-// Trips, departures, disruptions and vehicles are added to this shape in later steps.
+//   places(text)      ->  [place]   stops, addresses and places matching what was typed
+//   trips({ from, to, when })  ->  [trip]   see sl-data.js for what a trip holds
+// Departures, disruptions and vehicles are added to this shape in later steps.
 
 import { big } from '../store.js';
 import { packStop, unpackStop } from '../stops.js';
-import { stopsFromSl, walkFromSl } from './sl-data.js';
+import { placesFromSl, stopsFromSl, tripsFromSl, walkFromSl } from './sl-data.js';
+import { stockholm } from '../time.js';
 
 const TRANSPORT = 'https://transport.integration.sl.se/v1';
 const PLANNER = 'https://journeyplanner.integration.sl.se/v2';
@@ -38,6 +41,56 @@ const point = ({ lat, lon }) => `${lon.toFixed(5)}:${lat.toFixed(5)}:WGS84[dd.dd
 export const sl = {
   id: 'sl',
   name: 'SL',
+
+  /** Stops, addresses and places matching what was typed. */
+  async places(text) {
+    const query = new URLSearchParams({ name_sf: text, type_sf: 'any', any_obj_filter_sf: '46' });
+    return placesFromSl(await getJson(`${PLANNER}/stop-finder?${query}`));
+  },
+
+  /**
+   * Trips between two places. A place is found by its stop id when it has one, else by its position.
+   * `when` is { mode: 'now' } or { mode: 'dep' | 'arr', date: '2026-12-21', time: '07:30' } in Stockholm time.
+   * SL gives three trips a call, plus the way on foot when asked for it.
+   * The time parameters (itd_…) are not in Trafiklab's description of the API but work (tried 2026-12-20).
+   */
+  async trips({ from, to, when }) {
+    const end = (place) => (place.ref ? ['any', place.ref] : ['coord', point(place)]);
+    const [originType, origin] = end(from);
+    const [destinationType, destination] = end(to);
+    const query = new URLSearchParams({
+      type_origin: originType,
+      name_origin: origin,
+      type_destination: destinationType,
+      name_destination: destination,
+      calc_number_of_trips: '3',
+      // Without this SL adds one trip on the wrong side of the asked time (arriving after an "arrive by").
+      calc_one_direction: 'true',
+      compute_monomodal_trip_pedestrian: 'true',
+      language: 'sv',
+    });
+    if (when && when.mode !== 'now') {
+      query.set('itd_date', when.date.replaceAll('-', ''));
+      query.set('itd_time', when.time.replace(':', ''));
+      query.set('itd_trip_date_time_dep_arr', when.mode === 'arr' ? 'arr' : 'dep');
+    }
+    const answer = await getJson(`${PLANNER}/trips?${query}`);
+    const trips = tripsFromSl(answer);
+    if (trips.length === 0) {
+      const problem = (answer.systemMessages || []).find((message) => message.type === 'error');
+      if (problem) {
+        const error = new Error(problem.text || 'no trips');
+        error.noTrips = true;
+        throw error;
+      }
+    }
+    return trips;
+  },
+
+  /** The moment a trip search for "later" or "earlier" should ask for, as a `when`. */
+  whenAt(mode, moment) {
+    return { mode, ...stockholm(moment) };
+  },
 
   /**
    * A walking route between two points, from SL's journey planner.

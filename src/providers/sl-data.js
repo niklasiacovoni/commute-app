@@ -82,3 +82,138 @@ export function walkFromSl(answer) {
   if (path.length < 2 || seconds <= 0) return null;
   return { metres, seconds, path };
 }
+
+/* ---------- Places (the stop finder) ---------- */
+
+// SL's numbers for kinds of traffic, in the stop finder and on a trip's legs.
+const CLASS_MODES = { 0: 'train', 2: 'metro', 4: 'tram', 5: 'bus', 9: 'ship', 10: 'bus', 14: 'train', 19: 'bus' };
+const MODE_ORDER = ['metro', 'train', 'tram', 'bus', 'ship', 'ferry'];
+
+const KINDS = { stop: 'stop', street: 'address', singlehouse: 'address', address: 'address' };
+
+/** Search hits from SL Journey-planner /stop-finder as the app's places (see src/places.js). */
+export function placesFromSl(answer) {
+  const places = [];
+  for (const hit of (answer && answer.locations) || []) {
+    const coord = Array.isArray(hit.coord) ? hit.coord : [];
+    if (typeof coord[0] !== 'number' || typeof coord[1] !== 'number' || !hit.name) continue;
+    const kind = KINDS[hit.type] || 'place';
+    const town = (hit.parent && hit.parent.name) || '';
+    // "Stockholm, Odenplan" -> "Odenplan"; places of interest have no short name.
+    const name = hit.disassembledName || hit.name.replace(new RegExp(`^${town.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')},\\s*`), '');
+    const modes = MODE_ORDER.filter((mode) => (hit.productClasses || []).some((number) => CLASS_MODES[number] === mode));
+    const stop = kind === 'stop' && hit.id;
+    places.push({
+      key: stop ? `sl:${hit.id}` : `${kind}:${coord[0].toFixed(5)},${coord[1].toFixed(5)}`,
+      kind,
+      name,
+      town,
+      lat: coord[0],
+      lon: coord[1],
+      modes,
+      ref: stop ? String(hit.id) : null,
+      quality: Number(hit.matchQuality) || 0,
+    });
+  }
+  return places;
+}
+
+/* ---------- Trips ---------- */
+
+const time = (text) => (text ? Date.parse(text) : null);
+const shortName = (point) => (point && ((point.parent && point.parent.disassembledName) || point.disassembledName || point.name)) || '';
+
+function legFromSl(leg) {
+  const product = (leg.transportation && leg.transportation.product) || {};
+  const origin = leg.origin || {};
+  const destination = leg.destination || {};
+  const depPlanned = time(origin.departureTimePlanned);
+  const arrPlanned = time(destination.arrivalTimePlanned);
+  const base = {
+    depPlanned,
+    dep: time(origin.departureTimeEstimated) || depPlanned,
+    arrPlanned,
+    arr: time(destination.arrivalTimeEstimated) || arrPlanned,
+    seconds: Number(leg.duration) || 0,
+    from: { name: shortName(origin) },
+    to: { name: shortName(destination) },
+  };
+
+  if (WALK_CLASSES.includes(product.class)) {
+    return { ...base, kind: 'walk', metres: Number(leg.distance) || 0 };
+  }
+
+  const transport = leg.transportation || {};
+  const properties = transport.properties || {};
+  const originProperties = origin.properties || {};
+  const status = [].concat(leg.realtimeStatus || []).map(String);
+  return {
+    ...base,
+    kind: 'ride',
+    mode: CLASS_MODES[product.class] || 'bus',
+    line: transport.disassembledName || '',
+    lineName: transport.number || '',
+    direction: (transport.destination && transport.destination.name) || '',
+    // On a platform the short name is the track or the stand ("2", "D").
+    platform: origin.type === 'platform' ? originProperties.platformName || origin.disassembledName || '' : '',
+    live: leg.isRealtimeControlled === true,
+    cancelled: status.some((word) => word.toUpperCase().includes('CANCEL')),
+    shortTrain: properties.shortTrain === true,
+    tripId: properties.RealtimeTripId || properties.AVMSTripID || '',
+    // A notice about the stop ("buses leave from the new terminal") is not a disruption of this trip.
+    disrupted: (leg.infos || []).some((info) => info.type !== 'stopInfo'),
+  };
+}
+
+/**
+ * Trips from SL Journey-planner /trips as the app's trips, earliest departure first.
+ *
+ * A trip: { id, dep, depPlanned, arr, arrPlanned, minutes, changes, legs, walkOnly, warning, cancelled }
+ * Times are milliseconds; `dep` and `arr` are the live ones, the planned ones differ when it runs late.
+ * Walking legs that follow each other (to the station, then down to the platform) are one walk.
+ */
+export function tripsFromSl(answer) {
+  const trips = [];
+  for (const journey of (answer && answer.journeys) || []) {
+    const legs = [];
+    for (const raw of journey.legs || []) {
+      const leg = legFromSl(raw);
+      const last = legs[legs.length - 1];
+      if (leg.kind === 'walk' && last && last.kind === 'walk') {
+        last.seconds += leg.seconds;
+        last.metres += leg.metres;
+        last.arr = leg.arr;
+        last.arrPlanned = leg.arrPlanned;
+        last.to = leg.to;
+      } else {
+        legs.push(leg);
+      }
+    }
+    // A walk of a few seconds is SL saying "you are already there".
+    const kept = legs.filter((leg) => leg.kind !== 'walk' || leg.seconds >= 30);
+    if (kept.length === 0 || kept[0].dep === null || kept[kept.length - 1].arr === null) continue;
+
+    const rides = kept.filter((leg) => leg.kind === 'ride');
+    const first = kept[0];
+    const last = kept[kept.length - 1];
+    // A walk has no timetable of its own: it is as late as the ride it leads to or comes from.
+    const startDelay = rides.length ? rides[0].dep - rides[0].depPlanned : 0;
+    const endDelay = rides.length ? rides[rides.length - 1].arr - rides[rides.length - 1].arrPlanned : 0;
+    const dep = first.dep;
+    const arr = last.arr;
+    trips.push({
+      id: `${rides.map((leg) => leg.tripId || leg.line).join('+') || 'walk'}@${dep}`,
+      dep,
+      depPlanned: first.kind === 'walk' ? dep - startDelay : first.depPlanned,
+      arr,
+      arrPlanned: last.kind === 'walk' ? arr - endDelay : last.arrPlanned,
+      minutes: Math.max(1, Math.round((arr - dep) / 60000)),
+      changes: Math.max(0, rides.length - 1),
+      legs: kept,
+      walkOnly: rides.length === 0,
+      warning: rides.some((leg) => leg.disrupted || leg.cancelled),
+      cancelled: rides.some((leg) => leg.cancelled),
+    });
+  }
+  return trips.sort((a, b) => a.dep - b.dep);
+}

@@ -1,19 +1,23 @@
-// Pendla. The map, where you are, the stops to walk to with what runs there, and the walk to the one you tap.
+// Pendla. Start screen with From and To, search as you type, when to travel, and the trips found.
+// The map comes back with trip details (src/map.js, src/heading.js and the walk in src/providers/sl.js wait for it).
 
-import { distance, formatDistance } from './src/geo.js';
-import { describeModes, nearestStops } from './src/stops.js';
+import { formatDistance } from './src/geo.js';
+import { describeModes } from './src/stops.js';
 import { settings } from './src/store.js';
 import { sl } from './src/providers/sl.js';
-import { MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
-import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
+import { HERE, isHere, rankPlaces, rememberPlace, samePlace } from './src/places.js';
+import { clock, formatDuration, sameMinute, stockholm, whenLabel } from './src/time.js';
+import { lineColour } from './src/lines.js';
+import { icon } from './src/icons.js';
+import { MAP_LOADS_A_DAY, getKey, mapLoadsToday, setKey } from './src/map.js';
 
-export const VERSION = '0.4';
+export const VERSION = '0.5';
 
-const NEAR_COUNT = 3;
-const MOVED_METRES = 20; // the list is worked out again once you have moved this far
-const WALK_AGAIN_METRES = 75; // a shown walking route is asked for again once you have moved this far
-const WALK_METRES_A_MINUTE = 75; // only used when SL has no route and the walk is estimated
-const STOCKHOLM = { lat: 59.3293, lon: 18.0686 };
+const HITS_SHOWN = 8;
+const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
+const REFRESH_EVERY = 60000; // an open list of trips "now" is fetched again this often
+const LONGEST_WALK_SHOWN = 30; // minutes: a way on foot longer than this is not offered as a trip
+const POSITION_FRESH = 30000;
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, className, text) => {
@@ -22,44 +26,167 @@ const el = (tag, className, text) => {
   if (text !== undefined) node.textContent = text;
   return node;
 };
-
-const state = {
-  stops: null,
-  stopsInfo: null,
-  stopsFailed: false,
-  position: null,
-  positionProblem: null, // 'denied' | 'unavailable' | 'unsupported'
-  near: [],
-  nearAt: null,
-  shown: '',
-  entered: false,
-  selected: null,
-  follow: true,
-  map: null,
-  watch: null,
-  walk: null, // { stopId, from, status: 'loading' | 'ok' | 'approx', metres, seconds, path }
-  walkToken: 0,
-  heading: 'off', // 'off' | 'asking' | 'on' | 'denied' | 'unsupported'
-  headingSeen: false,
+const iconEl = (name, size, label) => {
+  const holder = document.createElement('span');
+  holder.innerHTML = icon(name, size, label);
+  return holder.firstChild;
 };
 
-/* ---------- The list ---------- */
+const state = {
+  screen: 'start',
+  from: HERE,
+  to: null,
+  when: { mode: 'now' },
+  editing: 'to', // which end the search screen is filling in
+  placeFrom: 'start', // the screen the search screen was opened from
+  latest: settings.get('latestPlaces', []),
+  position: null, // { lat, lon, at }
+  trips: [],
+  tripsState: 'idle', // 'idle' | 'loading' | 'ok' | 'none' | 'error' | 'nolocation' | 'same'
+  searchToken: 0,
+  paged: false, // earlier or later trips have been added, so the list is no longer just "now"
+  loadingMore: null, // 'earlier' | 'later'
+  refreshTimer: null,
+  typeTimer: null,
+  typeToken: 0,
+};
 
-const LETTERS = { metro: 'T', train: 'J', tram: 'S', bus: 'B', ship: '≈', ferry: '≈' };
-const WAVES = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9c2 0 2 1.5 4.5 1.5S10 9 12 9s2 1.5 4.5 1.5S19 9 21 9M3 15c2 0 2 1.5 4.5 1.5S10 15 12 15s2 1.5 4.5 1.5S19 15 21 15"/></svg>';
+/* ---------- Getting around ---------- */
 
-const letterFor = (stop) => LETTERS[stop.modes[0]] || '·';
+const SCREENS = ['start', 'place', 'when', 'results'];
 
-function badgeFor(stop) {
-  const badge = el('span', 'badge');
-  badge.setAttribute('aria-hidden', 'true');
-  const mode = stop.modes[0];
-  if (mode === 'ship' || mode === 'ferry') badge.innerHTML = WAVES;
-  else badge.textContent = letterFor(stop);
-  return badge;
+function show(screen, animate = true) {
+  state.screen = screen;
+  for (const name of SCREENS) {
+    const node = $(`s-${name}`);
+    node.hidden = name !== screen;
+    node.classList.toggle('enter', animate && name === screen);
+  }
+  window.scrollTo(0, 0);
+  if (screen === 'start') renderStart();
+  if (screen === 'results') renderResultsHead();
+  if (screen !== 'results') stopRefreshing();
 }
 
-function status(text, actionLabel, action) {
+function go(screen) {
+  history.pushState({ screen }, '');
+  show(screen);
+}
+
+// The screen on top of the pile is swapped for another: Back then skips the one that was replaced.
+function swapTo(screen) {
+  history.replaceState({ screen }, '');
+  show(screen);
+}
+
+window.addEventListener('popstate', (event) => {
+  const screen = (event.state && event.state.screen) || 'start';
+  show(SCREENS.includes(screen) ? screen : 'start', false);
+  if (screen === 'results') ensureTrips();
+});
+
+/* ---------- Where you are ---------- */
+
+function readPosition() {
+  if (state.position && Date.now() - state.position.at < POSITION_FRESH) return Promise.resolve(state.position);
+  return new Promise((resolve, reject) => {
+    if (!('geolocation' in navigator)) {
+      reject(Object.assign(new Error('unsupported'), { noLocation: true }));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (found) => {
+        state.position = { lat: found.coords.latitude, lon: found.coords.longitude, at: Date.now() };
+        resolve(state.position);
+      },
+      (problem) => reject(Object.assign(new Error('no position'), { noLocation: true, denied: problem.code === 1 })),
+      { enableHighAccuracy: true, maximumAge: POSITION_FRESH, timeout: 12000 },
+    );
+  });
+}
+
+/* ---------- From and To ---------- */
+
+function ftRow(label, place, placeholder, end) {
+  const row = el('button', 'ft-row');
+  row.type = 'button';
+  row.append(el('span', 'ft-label', label));
+  const text = el('span', 'ft-text');
+  text.append(el('span', place ? 'ft-name' : 'ft-name empty', place ? place.name : placeholder));
+  if (place && place.town) text.append(el('span', 'ft-town', place.town));
+  row.append(text);
+  row.setAttribute('aria-label', `${label}: ${place ? place.name : placeholder}. Ändra`);
+  row.addEventListener('click', () => openPlace(end));
+  return row;
+}
+
+function renderFt(container) {
+  const swap = el('button', 'round ft-swap');
+  swap.type = 'button';
+  swap.setAttribute('aria-label', 'Byt plats på Från och Till');
+  swap.append(iconEl('swap', 22));
+  swap.addEventListener('click', swapEnds);
+  container.replaceChildren(
+    ftRow('Från', state.from, 'Varifrån?', 'from'),
+    ftRow('Till', state.to, 'Vart ska du?', 'to'),
+    swap,
+  );
+}
+
+function swapEnds() {
+  [state.from, state.to] = [state.to, state.from];
+  if (state.screen === 'results') {
+    renderResultsHead();
+    searchTrips();
+  } else {
+    renderStart();
+  }
+}
+
+const today = () => stockholm(Date.now()).date;
+
+function whenButton(button) {
+  button.replaceChildren(iconEl('clock', 20), document.createTextNode(whenLabel(state.when, today())));
+}
+
+function renderStart() {
+  renderFt($('ft-start'));
+  whenButton($('b-when-start'));
+  $('b-go').hidden = !(state.from && state.to);
+}
+
+function renderResultsHead() {
+  renderFt($('ft-results'));
+  whenButton($('b-when-results'));
+}
+
+/* ---------- Typing a place ---------- */
+
+function placeRow(place) {
+  const row = el('button', 'place');
+  row.type = 'button';
+  const mode = place.modes && place.modes[0];
+  const badge = el('span', !isHere(place) && mode ? 'place-icon filled' : 'place-icon');
+  badge.append(iconEl(isHere(place) ? 'here' : mode || 'pin', 22));
+  const text = el('span', 'place-text');
+  text.append(el('span', 'place-name', place.name));
+  const kind = place.kind === 'stop' ? describeModes(place.modes || []) : place.kind === 'address' ? 'Adress' : place.kind === 'place' ? 'Plats' : '';
+  // The town first: it is what tells two stops with the same name apart, so it must never be the part cut off.
+  const sub = isHere(place) ? 'Där du är just nu' : [place.town, kind].filter(Boolean).join(' · ');
+  if (sub) text.append(el('span', 'place-sub', sub));
+  row.append(badge, text);
+  if (typeof place.metres === 'number') row.append(el('span', 'place-far', formatDistance(place.metres)));
+  row.addEventListener('click', () => pickPlace(place));
+  return row;
+}
+
+function placeList(places) {
+  const list = el('div', 'card places');
+  places.forEach((place) => list.append(placeRow(place)));
+  return list;
+}
+
+function statusBox(text, actionLabel, action) {
   const box = el('div', 'status');
   box.append(el('p', '', text));
   if (actionLabel) {
@@ -71,335 +198,308 @@ function status(text, actionLabel, action) {
   return box;
 }
 
-function renderNear() {
-  const box = $('near');
-  let signature;
-  let content;
-
-  if (!state.position && state.positionProblem === 'denied') {
-    signature = 'denied';
-    content = () => status('Appen får inte läsa din plats. Tillåt plats för Pendla i iPhonens inställningar.', 'Försök igen', startLocation);
-  } else if (!state.position && state.positionProblem === 'unsupported') {
-    signature = 'unsupported';
-    content = () => status('Den här webbläsaren kan inte läsa platsen.');
-  } else if (!state.position && state.positionProblem === 'unavailable') {
-    signature = 'unavailable';
-    content = () => status('Platsen gick inte att läsa just nu.', 'Försök igen', startLocation);
-  } else if (!state.position) {
-    signature = 'locating';
-    content = () => status('Söker din plats…');
-  } else if (!state.stops && state.stopsFailed) {
-    signature = 'stops-failed';
-    content = () => status('Hållplatserna kunde inte hämtas. Kontrollera nätet.', 'Försök igen', loadStops);
-  } else if (!state.stops) {
-    signature = 'stops-loading';
-    content = () => status('Hämtar hållplatser…');
-  } else if (state.near.length === 0) {
-    signature = 'none';
-    content = () => status('Inga hållplatser hittades.');
-  } else {
-    const stale = state.stopsInfo && state.stopsInfo.stale;
-    const walk = state.walk;
-    const walkShown = walk ? `${walk.status}:${walk.seconds ? formatMinutes(walk.seconds) : ''}:${walk.metres ? formatDistance(walk.metres) : ''}` : '';
-    signature = `${state.selected}|${stale}|${walkShown}|${state.near.map((stop) => `${stop.id}:${formatDistance(stop.metres)}`).join(',')}`;
-    content = () => {
-      const fragment = document.createDocumentFragment();
-      state.near.forEach((stop, index) => {
-        const row = el('button', stop.id === state.selected ? 'stop on' : 'stop');
-        row.type = 'button';
-        row.style.setProperty('--i', index);
-        row.setAttribute('aria-pressed', String(stop.id === state.selected));
-        const text = el('span', 'stop-text');
-        text.append(el('span', 'stop-name', stop.name));
-        const walking = stop.id === state.selected && walk && walk.stopId === stop.id ? walk : null;
-        // The picked stop tells how long the walk is; the others tell what runs there.
-        let line = describeModes(stop.modes);
-        let far = formatDistance(stop.metres);
-        if (walking && walking.status === 'loading') line = 'Räknar ut vägen…';
-        if (walking && walking.seconds) {
-          line = `${walking.status === 'approx' ? 'ca ' : ''}${formatMinutes(walking.seconds)} att gå`;
-          far = formatDistance(walking.metres);
-        }
-        if (line) text.append(el('span', 'stop-modes', line));
-        row.append(badgeFor(stop), text, el('span', 'stop-far', far));
-        row.addEventListener('click', () => pickStop(stop.id));
-        fragment.append(row);
-        if (stop.id === state.selected) {
-          // Turn-by-turn directions are Google Maps' job: a plain link, which costs nothing.
-          const link = el('a', 'walk-link', 'Vägbeskrivning i Google Maps');
-          link.href = `https://www.google.com/maps/dir/?api=1&destination=${stop.lat},${stop.lon}&travelmode=walking`;
-          link.target = '_blank';
-          link.rel = 'noopener';
-          fragment.append(link);
-        }
-      });
-      if (stale) {
-        fragment.append(el('p', 'stale', `Listan är från ${formatDay(state.stopsInfo.fetchedAt)}. Den uppdateras när nätet är tillbaka.`));
-      }
-      return fragment;
-    };
-  }
-
-  if (signature === state.shown) return; // nothing a person would see has changed
-  state.shown = signature;
-
-  const isList = state.near.length > 0 && state.stops && state.position;
-  // Arrive once, when the list first shows. Later updates just change in place.
-  box.classList.toggle('enter', isList && !state.entered);
-  if (isList) state.entered = true;
-  box.replaceChildren(content());
+// Nothing typed yet: "Min plats" and the latest searches.
+function renderPlaceStart() {
+  const other = state.editing === 'from' ? state.to : state.from;
+  const parts = [];
+  if (!isHere(other)) parts.push(placeList([HERE]));
+  const latest = state.latest.filter((place) => !samePlace(place, other));
+  if (latest.length) parts.push(el('h2', 'list-title', 'Senaste'), placeList(latest));
+  if (parts.length === 0) parts.push(el('p', 'hint', 'Skriv namnet på en hållplats, en station eller en adress.'));
+  $('place-list').replaceChildren(...parts);
 }
 
-function workOutNear() {
-  if (!state.stops || !state.position) return false;
-  const { lat, lon } = state.position;
-  if (state.nearAt && state.near.length && distance(lat, lon, state.nearAt.lat, state.nearAt.lon) < MOVED_METRES) return false;
-  state.near = nearestStops(state.stops, lat, lon, NEAR_COUNT);
-  state.nearAt = { lat, lon };
-  if (state.selected && !state.near.some((stop) => stop.id === state.selected)) {
-    state.selected = null;
-    clearWalk();
-  }
-  return true;
-}
-
-function pickStop(id) {
-  state.selected = state.selected === id ? null : id;
-  state.follow = false;
-  $('b-locate').classList.remove('on');
-  clearWalk();
-  renderNear();
-  syncMap(false);
-  const stop = state.near.find((candidate) => candidate.id === state.selected);
-  if (!stop) return;
-  if (state.map) state.map.panTo(stop.lat, stop.lon);
-  loadWalk();
-}
-
-/* ---------- The walk to a picked stop ---------- */
-
-const formatMinutes = (seconds) => `${Math.max(1, Math.round(seconds / 60))} min`;
-const themeColour = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-
-function showWalk(fit) {
-  if (!state.map) return;
-  const path = state.walk && state.walk.path ? state.walk.path : null;
-  state.map.setRoute(path, themeColour('--accent'));
-  if (fit && path) state.map.show(path);
-}
-
-function clearWalk() {
-  state.walk = null;
-  state.walkToken += 1; // an answer still on its way is ignored when it arrives
-  if (state.map) state.map.setRoute(null);
-}
-
-async function loadWalk() {
-  const stop = state.near.find((candidate) => candidate.id === state.selected);
-  if (!stop || !state.position) return;
-  const from = { ...state.position };
-  const token = ++state.walkToken;
-  if (!state.walk || state.walk.stopId !== stop.id) {
-    state.walk = { stopId: stop.id, from, status: 'loading' };
-    renderNear();
-  }
-
-  let route = null;
+async function searchPlaces(text) {
+  const token = ++state.typeToken;
   try {
-    route = await sl.walk(from, stop);
-  } catch {}
-  if (token !== state.walkToken) return;
-
-  if (route) {
-    state.walk = { stopId: stop.id, from, status: 'ok', ...route };
-  } else {
-    // No route from SL (or no network): a straight line and a careful guess, marked "ca".
-    const metres = stop.metres * 1.3;
-    state.walk = {
-      stopId: stop.id,
-      from,
-      status: 'approx',
-      metres,
-      seconds: (metres / WALK_METRES_A_MINUTE) * 60,
-      path: [from, { lat: stop.lat, lon: stop.lon }],
-    };
-  }
-  renderNear();
-  showWalk(true);
-}
-
-/* ---------- Stops ---------- */
-
-async function loadStops(options) {
-  state.stopsFailed = false;
-  renderNear();
-  try {
-    state.stopsInfo = await sl.stops(options);
-    state.stops = state.stopsInfo.stops;
+    const found = await sl.places(text);
+    if (token !== state.typeToken) return; // more has been typed since
+    const ranked = rankPlaces(found, state.position).slice(0, HITS_SHOWN);
+    $('place-list').replaceChildren(ranked.length ? placeList(ranked) : statusBox(`Inga träffar på "${text}".`));
   } catch {
-    state.stopsFailed = !state.stops;
+    if (token !== state.typeToken) return;
+    $('place-list').replaceChildren(statusBox('Sökningen gick inte. Kontrollera nätet.', 'Försök igen', () => searchPlaces(text)));
   }
-  state.nearAt = null;
-  workOutNear();
-  renderNear();
-  syncMap(true);
-  showStopFacts();
 }
 
-/* ---------- Where you are ---------- */
-
-function onPosition(position) {
-  const { latitude: lat, longitude: lon } = position.coords;
-  state.position = { lat, lon };
-  state.positionProblem = null;
-  settings.set('lastPosition', { lat: Number(lat.toFixed(4)), lon: Number(lon.toFixed(4)) });
-  const changed = workOutNear();
-  renderNear();
-  if (state.map) state.map.setUser(lat, lon);
-  if (changed) syncMap(true);
-  const walk = state.walk;
-  if (walk && state.selected && distance(lat, lon, walk.from.lat, walk.from.lon) > WALK_AGAIN_METRES) loadWalk();
-}
-
-function onPositionProblem(error) {
-  if (error.code === 1) state.positionProblem = 'denied';
-  else if (!state.position) state.positionProblem = 'unavailable';
-  renderNear();
-}
-
-function stopLocation() {
-  if (state.watch !== null) navigator.geolocation.clearWatch(state.watch);
-  state.watch = null;
-}
-
-function startLocation() {
-  if (!('geolocation' in navigator)) {
-    state.positionProblem = 'unsupported';
-    renderNear();
+function onPlaceTyped() {
+  clearTimeout(state.typeTimer);
+  const text = $('i-place').value.trim();
+  if (text.length < 2) {
+    state.typeToken += 1;
+    renderPlaceStart();
     return;
   }
-  stopLocation();
-  state.positionProblem = null;
-  renderNear();
-  state.watch = navigator.geolocation.watchPosition(onPosition, onPositionProblem, {
-    enableHighAccuracy: true,
-    maximumAge: 5000,
-    timeout: 20000,
+  state.typeTimer = setTimeout(() => searchPlaces(text), TYPING_PAUSE);
+}
+
+function openPlace(end) {
+  state.editing = end;
+  state.placeFrom = state.screen;
+  $('place-title').textContent = end === 'from' ? 'Från' : 'Till';
+  const input = $('i-place');
+  input.value = '';
+  renderPlaceStart();
+  go('place');
+  input.focus(); // straight from the tap, so the iPhone keyboard comes up
+}
+
+function pickPlace(place) {
+  const { metres, quality, ...kept } = place;
+  const chosen = isHere(place) ? HERE : kept;
+  const cameFromResults = state.placeFrom === 'results';
+  if (state.editing === 'from') state.from = chosen;
+  else state.to = chosen;
+  // Picking for one end what the other end already is swaps them rather than leaving both the same.
+  const otherEnd = state.editing === 'from' ? 'to' : 'from';
+  if (samePlace(state[otherEnd], chosen)) state[otherEnd] = null;
+
+  state.latest = rememberPlace(state.latest, chosen);
+  settings.set('latestPlaces', state.latest);
+  clearTimeout(state.typeTimer);
+  state.typeToken += 1;
+
+  if (cameFromResults) {
+    history.back(); // the results screen searches again when it comes back
+  } else if (state.from && state.to) {
+    swapTo('results');
+    searchTrips();
+  } else {
+    history.back();
+  }
+}
+
+/* ---------- When ---------- */
+
+let whenDraft = { mode: 'now' };
+
+function renderWhen() {
+  document.querySelectorAll('[data-when]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.when === whenDraft.mode));
   });
+  const timed = whenDraft.mode !== 'now';
+  $('when-fields').hidden = !timed;
+  if (timed) {
+    $('i-date').value = whenDraft.date;
+    $('i-time').value = whenDraft.time;
+    $('when-time-name').textContent = whenDraft.mode === 'arr' ? 'Framme senast' : 'Åker tidigast';
+  }
+  $('when-hint').textContent = {
+    now: 'Resor som går härnäst.',
+    dep: 'Resor som går tidigast den här tiden.',
+    arr: 'Resor som är framme senast den här tiden.',
+  }[whenDraft.mode];
 }
 
-/* ---------- Which way you face ---------- */
-
-function showHeadingFact() {
-  const texts = {
-    off: mustAsk() ? 'Av. Tryck på platsknappen på kartan.' : 'Av',
-    asking: 'Frågar…',
-    on: state.headingSeen ? 'På' : 'På, väntar på kompassen',
-    denied: 'Nekad. Stäng appen helt och öppna den igen för att bli tillfrågad på nytt.',
-    unsupported: 'Stöds inte här',
-  };
-  $('f-heading').textContent = texts[state.heading];
+function openWhen() {
+  whenDraft = { ...state.when };
+  renderWhen();
+  go('when');
 }
 
-// On an iPhone the question can only be asked straight from a tap, so this runs from the locate button.
-async function startHeading() {
-  if (state.heading !== 'off') return;
-  state.heading = 'asking';
-  const { status } = await watchHeading((degrees) => {
-    if (!state.headingSeen) {
-      state.headingSeen = true;
-      showHeadingFact();
+function pickWhenMode(mode) {
+  if (mode === 'now') {
+    whenDraft = { mode };
+  } else {
+    const now = stockholm(Date.now());
+    whenDraft = { mode, date: whenDraft.date || now.date, time: whenDraft.time || now.time };
+  }
+  renderWhen();
+}
+
+function whenDone() {
+  if (whenDraft.mode !== 'now') {
+    const now = stockholm(Date.now());
+    whenDraft.date = $('i-date').value || now.date;
+    whenDraft.time = $('i-time').value || now.time;
+  }
+  const changed = JSON.stringify(whenDraft) !== JSON.stringify(state.when);
+  state.when = { ...whenDraft };
+  if (changed) state.tripsState = 'idle'; // the list on the results screen is for another time now
+  history.back();
+}
+
+/* ---------- Trips ---------- */
+
+function clockCell(live, planned) {
+  const cell = el('span', 'clock');
+  cell.append(el('b', '', clock(live)));
+  if (planned && !sameMinute(live, planned)) {
+    const old = el('s', '', clock(planned));
+    old.setAttribute('aria-label', `ordinarie tid ${clock(planned)}`);
+    cell.append(old);
+  }
+  return cell;
+}
+
+function tripRow(trip) {
+  const row = el('div', 'trip');
+
+  const times = el('div', 'trip-times');
+  const clocks = el('span', 'trip-clock');
+  clocks.append(clockCell(trip.dep, trip.depPlanned), iconEl('forward', 20), clockCell(trip.arr, trip.arrPlanned));
+  times.append(clocks, el('span', 'trip-total', formatDuration(trip.minutes)));
+
+  const legs = el('div', 'trip-legs');
+  trip.legs.forEach((leg, index) => {
+    if (index > 0) legs.append(el('span', 'leg-dot'));
+    if (leg.kind === 'walk') {
+      const walk = el('span', 'leg-walk');
+      const minutes = Math.max(1, Math.round(leg.seconds / 60));
+      walk.append(iconEl('walk', 20, 'Gå'), document.createTextNode(trip.walkOnly ? `Gå hela vägen · ${formatDistance(leg.metres)}` : `${minutes} min`));
+      legs.append(walk);
+    } else {
+      const ride = el('span', 'leg-ride');
+      const mode = el('span', 'mode');
+      mode.append(iconEl(leg.mode, 20, describeModes([leg.mode])));
+      const badge = el('span', 'badge', leg.line || '–');
+      badge.style.background = lineColour(leg.mode, leg.line, leg.lineName);
+      ride.append(mode, badge);
+      legs.append(ride);
     }
-    if (state.map) state.map.setHeading(degrees);
   });
-  state.heading = status;
-  showHeadingFact();
+  if (trip.cancelled) legs.append(el('span', 'cancelled', 'Inställd'));
+  else if (trip.warning) {
+    const warning = el('span', 'warn');
+    warning.append(iconEl('warning', 26, 'Störning på resan'));
+    legs.append(warning);
+  }
+
+  row.append(times, legs);
+  return row;
 }
 
-/* ---------- The map ---------- */
-
-function mapNote(text, actionLabel, action) {
-  $('map-note-text').textContent = text;
-  const button = $('map-note-action');
-  button.hidden = !actionLabel;
-  button.textContent = actionLabel || '';
-  button.onclick = action || null;
-  $('map-note').hidden = false;
-  $('b-locate').hidden = true;
+function moreButton(direction) {
+  const button = el('button', 'more');
+  button.type = 'button';
+  const busy = state.loadingMore === direction;
+  button.disabled = Boolean(state.loadingMore);
+  button.append(iconEl(direction === 'earlier' ? 'up' : 'down', 20), document.createTextNode(busy ? 'Hämtar…' : direction === 'earlier' ? 'Tidigare resor' : 'Senare resor'));
+  button.addEventListener('click', () => loadMore(direction));
+  return button;
 }
 
-function syncMap(fit) {
-  if (!state.map) return;
-  if (state.position) state.map.setUser(state.position.lat, state.position.lon);
-  state.map.setStops(
-    state.near.map((stop) => ({ id: stop.id, lat: stop.lat, lon: stop.lon, name: stop.name, letter: letterFor(stop) })),
-    state.selected,
-    pickStop,
-  );
-  if (fit && state.follow) showAround();
-}
-
-function showAround() {
-  if (!state.map || !state.position) return;
-  state.map.show([state.position, ...state.near]);
-}
-
-async function startMap() {
-  if (state.map) return;
-  if (!getKey()) {
-    mapNote('Ingen karta än. Lägg in din Google-nyckel i inställningarna.', 'Öppna inställningar', openSettings);
+function renderTrips() {
+  const box = $('trips');
+  const messages = {
+    loading: ['Söker resor…'],
+    none: ['Inga resor hittades mellan de här platserna vid den här tiden.'],
+    error: ['Det gick inte att söka. Kontrollera nätet.', 'Försök igen', () => searchTrips()],
+    nolocation: ['Appen kunde inte läsa din plats. Tillåt plats för Pendla, eller välj en annan start.', 'Välj start', () => openPlace('from')],
+    same: ['Start och mål är samma plats. Välj ett annat mål.', 'Välj mål', () => openPlace('to')],
+    idle: ['Välj start och mål för att se resor.'],
+  };
+  if (state.tripsState !== 'ok') {
+    box.replaceChildren(statusBox(...messages[state.tripsState]));
     return;
   }
-  // The app holds itself to the daily limit too, so the count can never run past it.
-  if (mapLoadsToday() >= MAP_LOADS_A_DAY) {
-    mapNote(`Dagens ${MAP_LOADS_A_DAY} kartladdningar är slut. Kartan är tillbaka i morgon. Hållplatserna fungerar som vanligt.`);
+  box.replaceChildren(moreButton('earlier'), ...state.trips.map(tripRow), moreButton('later'));
+}
+
+const tripsToShow = (trips) => trips.filter((trip) => !trip.walkOnly || trip.minutes <= LONGEST_WALK_SHOWN);
+
+async function resolveEnd(place) {
+  if (!isHere(place)) return place;
+  const position = await readPosition();
+  return { lat: position.lat, lon: position.lon, ref: null };
+}
+
+async function searchTrips({ quiet = false } = {}) {
+  if (!state.from || !state.to) {
+    state.tripsState = 'idle';
+    renderTrips();
     return;
   }
-  if (!navigator.onLine) {
-    mapNote('Ingen anslutning. Kartan visas när nätet är tillbaka.');
-    return;
+  const token = ++state.searchToken;
+  stopRefreshing();
+  if (!quiet) {
+    state.tripsState = 'loading';
+    state.trips = [];
+    state.paged = false;
+    renderTrips();
   }
+  state.searchedFor = searchKey();
   try {
-    const centre = state.position || settings.get('lastPosition', null) || STOCKHOLM;
-    state.map = await createMap($('map'), centre);
-    $('map-note').hidden = true;
-    $('b-locate').hidden = false;
-    $('b-locate').classList.toggle('on', state.follow);
-    state.map.onUserDrag(() => {
-      state.follow = false;
-      $('b-locate').classList.remove('on');
-    });
-    syncMap(true);
-    showWalk(false);
-    showLoads();
-  } catch {
-    mapNote('Kartan kunde inte laddas.', 'Försök igen', () => location.reload());
+    const [from, to] = await Promise.all([resolveEnd(state.from), resolveEnd(state.to)]);
+    const trips = tripsToShow(await sl.trips({ from, to, when: state.when }));
+    if (token !== state.searchToken) return;
+    state.trips = trips;
+    state.tripsState = trips.length ? 'ok' : 'none';
+  } catch (problem) {
+    if (token !== state.searchToken) return;
+    if (quiet) {
+      keepRefreshing(); // a missed refresh keeps the list that is there
+      return;
+    }
+    state.tripsState = problem.noLocation ? 'nolocation' : problem.noTrips ? 'none' : 'error';
+  }
+  renderTrips();
+  keepRefreshing();
+}
+
+const searchKey = () => JSON.stringify([state.from && state.from.key, state.to && state.to.key, state.when]);
+
+// Coming back to the results screen: search again only if something was changed meanwhile.
+function ensureTrips() {
+  renderResultsHead();
+  if (state.searchedFor !== searchKey() || state.tripsState === 'idle') searchTrips();
+  else {
+    renderTrips();
+    keepRefreshing();
   }
 }
 
-onAuthFailure(() => {
-  state.map = null;
-  mapNote('Google godkände inte nyckeln, eller så är dagens kartladdningar slut.', 'Öppna inställningar', openSettings);
-});
+async function loadMore(direction) {
+  if (state.loadingMore || state.trips.length === 0) return;
+  const timed = state.trips.filter((trip) => !trip.walkOnly);
+  const edge = timed.length ? timed : state.trips;
+  const when = direction === 'later'
+    ? sl.whenAt('dep', edge[edge.length - 1].dep + 60000)
+    : sl.whenAt('arr', edge[0].arr - 60000);
+  const token = state.searchToken;
+  state.loadingMore = direction;
+  state.paged = true;
+  stopRefreshing();
+  renderTrips();
+  try {
+    const [from, to] = await Promise.all([resolveEnd(state.from), resolveEnd(state.to)]);
+    const more = (await sl.trips({ from, to, when })).filter((trip) => !trip.walkOnly);
+    if (token !== state.searchToken) return;
+    const known = new Set(state.trips.map((trip) => trip.id));
+    state.trips = [...state.trips, ...more.filter((trip) => !known.has(trip.id))].sort((a, b) => a.dep - b.dep);
+  } catch {
+    // The list stays as it is; the button can be pressed again.
+  }
+  if (token !== state.searchToken) return;
+  state.loadingMore = null;
+  renderTrips();
+}
+
+function stopRefreshing() {
+  clearTimeout(state.refreshTimer);
+  state.refreshTimer = null;
+}
+
+// Fair use: one request a minute, only for "now", only while the list is on screen and unchanged by hand.
+function keepRefreshing() {
+  stopRefreshing();
+  if (state.screen !== 'results' || document.hidden || state.when.mode !== 'now' || state.paged || state.tripsState !== 'ok') return;
+  state.refreshTimer = setTimeout(() => searchTrips({ quiet: true }), REFRESH_EVERY);
+}
 
 /* ---------- Settings ---------- */
 
-const formatDay = (time) => new Intl.DateTimeFormat('sv-SE', { day: 'numeric', month: 'short' }).format(new Date(time));
-const formatDateTime = (time) => new Intl.DateTimeFormat('sv-SE', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(time));
-const formatCount = (count) => new Intl.NumberFormat('sv-SE').format(count);
-
-function showLoads() {
-  $('f-loads').textContent = `${mapLoadsToday()} av ${MAP_LOADS_A_DAY}`;
-}
-
-function showStopFacts() {
-  $('f-stops').textContent = state.stops ? formatCount(state.stops.length) : 'Inga än';
-  $('f-stops-date').textContent = state.stopsInfo ? formatDateTime(state.stopsInfo.fetchedAt) : '–';
-}
+const formatDateTime = (moment) => new Intl.DateTimeFormat('sv-SE', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(moment));
 
 function keyError(text) {
   $('key-error').textContent = text || '';
   $('key-error').hidden = !text;
+}
+
+function showSettingsFacts() {
+  $('f-loads').textContent = `${mapLoadsToday()} av ${MAP_LOADS_A_DAY}`;
+  $('f-latest').textContent = String(state.latest.length);
+  $('b-latest-clear').hidden = state.latest.length === 0;
 }
 
 function openSettings() {
@@ -410,9 +510,7 @@ function openSettings() {
   $('b-key-show').setAttribute('aria-pressed', 'false');
   $('b-key-remove').hidden = !getKey();
   keyError('');
-  showLoads();
-  showStopFacts();
-  showHeadingFact();
+  showSettingsFacts();
   const dialog = $('settings');
   if (!dialog.open) dialog.showModal();
 }
@@ -428,7 +526,8 @@ function saveKey() {
     return;
   }
   setKey(value);
-  location.reload(); // Google's script can only be started once per opening, so the page starts over with the new key
+  $('b-key-remove').hidden = false;
+  $('settings').close();
 }
 
 function isInstalled() {
@@ -439,7 +538,7 @@ function isInstalled() {
 function firstOpened() {
   let value = settings.get('firstOpened', null);
   if (!value) {
-    // Step 1 saved this as a plain string.
+    // The very first version saved this as plain text.
     try {
       value = localStorage.getItem('firstOpened');
     } catch {}
@@ -468,6 +567,7 @@ function keepOfflineCopy() {
 }
 
 function startSettings() {
+  $('b-settings').append(iconEl('settings', 22));
   $('b-settings').addEventListener('click', openSettings);
   $('b-close').addEventListener('click', () => $('settings').close());
   $('b-key-save').addEventListener('click', saveKey);
@@ -477,22 +577,20 @@ function startSettings() {
   });
   $('b-key-show').addEventListener('click', () => {
     const input = $('i-key');
-    const show = input.type === 'password';
-    input.type = show ? 'text' : 'password';
-    $('b-key-show').textContent = show ? 'Dölj' : 'Visa';
-    $('b-key-show').setAttribute('aria-pressed', String(show));
+    const reveal = input.type === 'password';
+    input.type = reveal ? 'text' : 'password';
+    $('b-key-show').textContent = reveal ? 'Dölj' : 'Visa';
+    $('b-key-show').setAttribute('aria-pressed', String(reveal));
   });
   $('b-key-remove').addEventListener('click', () => {
     setKey('');
-    location.reload();
+    $('i-key').value = '';
+    $('b-key-remove').hidden = true;
   });
-  $('b-stops').addEventListener('click', async () => {
-    const button = $('b-stops');
-    button.disabled = true;
-    button.textContent = 'Hämtar…';
-    await loadStops({ force: true });
-    button.disabled = false;
-    button.textContent = state.stopsInfo && state.stopsInfo.stale ? 'Gick inte, försök igen' : 'Hämta igen';
+  $('b-latest-clear').addEventListener('click', () => {
+    state.latest = [];
+    settings.set('latestPlaces', []);
+    showSettingsFacts();
   });
 
   $('f-version').textContent = VERSION;
@@ -504,38 +602,48 @@ function startSettings() {
 /* ---------- Start ---------- */
 
 function start() {
+  document.querySelectorAll('[data-back]').forEach((button) => {
+    button.append(iconEl('back', 24));
+    button.addEventListener('click', () => history.back());
+  });
+  $('place-search-icon').append(iconEl('search', 22));
+  $('when-day-icon').append(iconEl('calendar', 20));
+  $('when-time-icon').append(iconEl('clock', 20));
+
   startSettings();
-  renderNear();
 
-  $('b-locate').addEventListener('click', () => {
-    startHeading();
-    state.follow = true;
-    $('b-locate').classList.add('on');
-    if (state.selected) {
-      state.selected = null;
-      clearWalk();
-      renderNear();
-      syncMap(false);
+  $('b-when-start').addEventListener('click', openWhen);
+  $('b-when-results').addEventListener('click', openWhen);
+  $('b-go').addEventListener('click', () => {
+    go('results');
+    searchTrips();
+  });
+  $('i-place').addEventListener('input', onPlaceTyped);
+  $('i-place').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const first = document.querySelector('#place-list .place');
+      if (first && $('i-place').value.trim().length >= 2) first.click();
     }
-    showAround();
   });
+  document.querySelectorAll('[data-when]').forEach((button) => {
+    button.addEventListener('click', () => pickWhenMode(button.dataset.when));
+  });
+  $('i-date').addEventListener('change', () => { whenDraft.date = $('i-date').value; });
+  $('i-time').addEventListener('change', () => { whenDraft.time = $('i-time').value; });
+  $('b-when-done').addEventListener('click', whenDone);
 
-  startMap();
-  loadStops();
-  startLocation();
+  history.replaceState({ screen: 'start' }, '');
+  show('start', false);
   keepOfflineCopy();
-  if (!hasCompassEvents()) state.heading = 'unsupported';
-  else if (!mustAsk()) startHeading(); // phones that need no question start at once
 
-  // Nothing is fetched or tracked while the app is in the background.
+  // Asked for once at the start, so "Min plats" and nearest-first search are ready. Failing is fine here.
+  readPosition().catch(() => {});
+
+  // Nothing is fetched while the app is in the background.
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopLocation();
-    else startLocation();
-  });
-
-  window.addEventListener('online', () => {
-    startMap();
-    if (!state.stops || (state.stopsInfo && state.stopsInfo.stale)) loadStops();
+    if (document.hidden) stopRefreshing();
+    else if (state.screen === 'results' && state.tripsState === 'ok' && state.when.mode === 'now' && !state.paged) searchTrips({ quiet: true });
   });
 }
 
