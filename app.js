@@ -12,7 +12,7 @@ import { icon } from './src/icons.js';
 import { MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
 import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
 
-export const VERSION = '0.6';
+export const VERSION = '0.7';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -857,6 +857,7 @@ function openSettings() {
   $('b-key-show').setAttribute('aria-pressed', 'false');
   $('b-key-remove').hidden = !getKey();
   keyError('');
+  showTrafiklabKey();
   showSettingsFacts();
   const dialog = $('settings');
   if (!dialog.open) dialog.showModal();
@@ -881,6 +882,39 @@ function saveKey() {
   $('b-key-remove').hidden = false;
   $('settings').close();
   if (state.screen === 'trip') showTripMap();
+}
+
+/* The key for live vehicle positions (Trafiklab). Kept on the phone like the map key. */
+
+export const getTrafiklabKey = () => (settings.get('trafiklabKey', '') || '').trim();
+
+function trafiklabKeyError(text) {
+  $('tl-key-error').textContent = text || '';
+  $('tl-key-error').hidden = !text;
+}
+
+function showTrafiklabKey() {
+  const input = $('i-tl-key');
+  input.value = getTrafiklabKey();
+  input.type = 'password';
+  $('b-tl-show').textContent = 'Visa';
+  $('b-tl-show').setAttribute('aria-pressed', 'false');
+  $('b-tl-remove').hidden = !getTrafiklabKey();
+  trafiklabKeyError('');
+}
+
+function saveTrafiklabKey() {
+  const value = $('i-tl-key').value.trim();
+  if (!value) {
+    trafiklabKeyError('Skriv in en nyckel först.');
+    return;
+  }
+  if (/\s/.test(value) || value.length < 16) {
+    trafiklabKeyError('Det ser inte ut som en hel nyckel. Kontrollera att allt kom med.');
+    return;
+  }
+  settings.set('trafiklabKey', value);
+  showTrafiklabKey();
 }
 
 function isInstalled() {
@@ -939,6 +973,19 @@ function startSettings() {
     setKey('');
     $('i-key').value = '';
     $('b-key-remove').hidden = true;
+  });
+  $('b-tl-save').addEventListener('click', saveTrafiklabKey);
+  $('i-tl-key').addEventListener('input', () => trafiklabKeyError(''));
+  $('b-tl-show').addEventListener('click', () => {
+    const input = $('i-tl-key');
+    const reveal = input.type === 'password';
+    input.type = reveal ? 'text' : 'password';
+    $('b-tl-show').textContent = reveal ? 'Dölj' : 'Visa';
+    $('b-tl-show').setAttribute('aria-pressed', String(reveal));
+  });
+  $('b-tl-remove').addEventListener('click', () => {
+    settings.remove('trafiklabKey');
+    showTrafiklabKey();
   });
   $('b-latest-clear').addEventListener('click', () => {
     state.latest = [];

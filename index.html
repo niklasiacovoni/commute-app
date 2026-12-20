@@ -135,6 +135,21 @@
         </dl>
       </section>
 
+      <section class="group" aria-labelledby="g-live">
+        <h3 id="g-live">Fordon på kartan</h3>
+        <label class="field">
+          <span>Trafiklab-nyckel (GTFS Regional Realtime)</span>
+          <input id="i-tl-key" type="password" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        </label>
+        <p id="tl-key-error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button id="b-tl-save" class="button primary" type="button">Spara nyckeln</button>
+          <button id="b-tl-show" class="button" type="button" aria-pressed="false">Visa</button>
+          <button id="b-tl-remove" class="button" type="button" hidden>Ta bort</button>
+        </div>
+        <p class="note">Behövs för att visa var bussen eller tåget är. Nyckeln är gratis hos Trafiklab och sparas bara på den här telefonen.</p>
+      </section>
+
       <section class="group" aria-labelledby="g-search">
         <h3 id="g-search">Sökningar</h3>
         <dl class="facts">
