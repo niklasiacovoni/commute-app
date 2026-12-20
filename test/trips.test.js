@@ -204,3 +204,53 @@ test('icons: every icon the app uses is there, hidden from screen readers unless
   assert.match(icon('warning', 24, 'Störning'), /role="img" aria-label="Störning"/);
   assert.equal(icon('finns-inte'), '');
 });
+
+test('tripsFromSl: a leg keeps its line on the map, its stops with times, and what SL says about it', () => {
+  const ride = metro('19', '07:10:30', '07:10:30', '07:16:42', '07:15:54', {
+    coords: [[59.3409, 18.0579], [59.3409, 18.0579], [59.3353, 18.0631], [59.3196, 18.0722]],
+    stopSequence: [
+      { name: 'Rådmansgatan, Stockholm', parent: { disassembledName: 'Rådmansgatan' }, coord: [59.3409, 18.0579], departureTimePlanned: at('07:10:30'), departureTimeEstimated: at('07:10:30') },
+      { name: 'Hötorget, Stockholm', parent: { disassembledName: 'Hötorget' }, coord: [59.3353, 18.0631], arrivalTimePlanned: at('07:12:00'), departureTimeEstimated: at('07:12:06') },
+      { name: 'Slussen, Stockholm', parent: { disassembledName: 'Slussen' }, coord: [59.3196, 18.0722], arrivalTimePlanned: at('07:16:42'), arrivalTimeEstimated: at('07:15:54') },
+    ],
+    infos: [
+      { type: 'stopInfo', infoLinks: [{ title: 'Bussar mot Nacka avgår från nya bussterminalen.' }] },
+      { type: 'stopInfo', infoLinks: [{ title: 'Bussar mot Nacka avgår från nya bussterminalen.' }] },
+      { type: 'lineInfo', infoLinks: [{ title: 'Glesare trafik på gröna linjen.' }] },
+      { type: 'lineInfo' },
+    ],
+  });
+  ride.origin.coord = [59.3409, 18.0579];
+  const [trip] = tripsFromSl({ journeys: [{ legs: [footpath(100, 'Sveavägen 118', 'Rådmansgatan', '07:02:30', '07:07:30', 300, 302), ride] }] });
+  const leg = trip.legs[1];
+  assert.equal(leg.path.length, 3); // the doubled point is dropped
+  assert.deepEqual(leg.path[0], { lat: 59.3409, lon: 18.0579 });
+  assert.deepEqual(leg.from, { name: 'Rådmansgatan', lat: 59.3409, lon: 18.0579 });
+  assert.deepEqual(leg.stops.map((stop) => `${stop.name} ${clock(stop.time)}`), ['Rådmansgatan 08:10', 'Hötorget 08:12', 'Slussen 08:15']);
+  assert.equal(leg.stops[1].lat, 59.3353);
+  assert.deepEqual(leg.notices, [
+    { text: 'Bussar mot Nacka avgår från nya bussterminalen.', disruption: false },
+    { text: 'Glesare trafik på gröna linjen.', disruption: true },
+  ]);
+  assert.equal(trip.warning, true);
+  assert.equal(trip.id, `trip-19@${Date.parse(at('07:10:30'))}`);
+  assert.deepEqual(trip.legs[0].path, []); // a walk without a line from SL is simply not drawn
+  assert.equal(trip.legs[0].door, null); // no position known for the entrance in this made-up walk
+});
+
+test('tripsFromSl: the walk to a station remembers the entrance, though it ends on the platform', () => {
+  const outside = footpath(100, 'Sveavägen 118', 'Rådmansgatan', '07:02:30', '07:07:30', 300, 302);
+  outside.destination.coord = [59.342384, 18.057422];
+  const inside = footpath(99, 'Rådmansgatan', 'Rådmansgatan', '07:07:30', '07:10:30', 180);
+  inside.destination.coord = [59.340877, 18.057916];
+  const [trip] = tripsFromSl({ journeys: [{ legs: [outside, inside, metro('19', '07:10:30', '07:10:30', '07:16:42', '07:15:54')] }] });
+  assert.deepEqual(trip.legs[0].door, { lat: 59.342384, lon: 18.057422 });
+  assert.deepEqual({ lat: trip.legs[0].to.lat, lon: trip.legs[0].to.lon }, { lat: 59.340877, lon: 18.057916 });
+});
+
+test('tripsFromSl: a late trip keeps the id it had on time', () => {
+  const onTime = tripsFromSl({ journeys: [{ legs: [metro('17', '07:10:00', '07:10:00', '07:16:00', '07:16:00')] }] })[0];
+  const late = tripsFromSl({ journeys: [{ legs: [metro('17', '07:10:00', '07:14:00', '07:16:00', '07:20:00')] }] })[0];
+  assert.equal(onTime.id, late.id);
+  assert.notEqual(onTime.dep, late.dep);
+});

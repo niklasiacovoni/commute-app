@@ -87,6 +87,26 @@
     <div id="trips" class="card trips" aria-live="polite"></div>
   </main>
 
+  <!-- One trip: the map with the route, then every step. The only screen that loads a map. -->
+  <main id="s-trip" class="screen" hidden>
+    <header class="bar">
+      <button class="back" type="button" data-back aria-label="Tillbaka"></button>
+      <div class="bar-text">
+        <h1 id="trip-title"></h1>
+        <p id="trip-sub" class="bar-sub"></p>
+      </div>
+    </header>
+    <div class="card mapbox">
+      <div id="map" class="map" role="application" aria-label="Karta över resan"></div>
+      <div id="map-note" class="map-note" hidden>
+        <p id="map-note-text"></p>
+        <button id="map-note-action" class="button" type="button" hidden></button>
+      </div>
+      <button id="b-locate" class="round locate" type="button" aria-label="Visa mig och resan på kartan" hidden></button>
+    </div>
+    <div id="trip-legs" class="card legs" aria-live="polite"></div>
+  </main>
+
   <dialog id="settings" class="panel" aria-labelledby="settings-title">
     <header class="bar panel-head">
       <h2 id="settings-title">Inställningar</h2>
@@ -108,9 +128,10 @@
           <button id="b-key-show" class="button" type="button" aria-pressed="false">Visa</button>
           <button id="b-key-remove" class="button" type="button" hidden>Ta bort</button>
         </div>
-        <p class="note">Nyckeln sparas bara på den här telefonen. Kartan visas i resans detaljer, som byggs i nästa steg.</p>
+        <p class="note">Nyckeln sparas bara på den här telefonen. Kartan laddas först när du öppnar en resa.</p>
         <dl class="facts">
           <div class="row"><dt>Kartladdningar i dag</dt><dd id="f-loads">–</dd></div>
+          <div class="row"><dt>Riktning</dt><dd id="f-heading">–</dd></div>
         </dl>
       </section>
 

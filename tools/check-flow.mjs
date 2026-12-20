@@ -34,6 +34,14 @@ try {
   await run(`const i = document.getElementById('i-place'); i.value = 'slussen'; i.dispatchEvent(new Event('input')); await new Promise(r => setTimeout(r, 1500)); document.querySelector('#place-list .place').click(); await new Promise(r => setTimeout(r, 4000));`);
   await shot('3-results');
   report.trips = await run(`return [...document.querySelectorAll('#trips .trip')].map(t => t.innerText.replace(/\\n+/g, ' '))`);
+  await run(`document.querySelector('#trips .trip').click(); await new Promise(r => setTimeout(r, 1500));`);
+  await shot('3b-trip');
+  report.trip = await run(`return { screen: [...document.querySelectorAll('.screen')].filter(s => !s.hidden).map(s => s.id).join(','), title: document.getElementById('trip-title').textContent, sub: document.getElementById('trip-sub').textContent, legs: [...document.querySelectorAll('#trip-legs .leg')].map(l => l.innerText.replace(/\\n+/g, ' | ')), mapNote: document.getElementById('map-note').hidden ? null : document.getElementById('map-note').innerText.replace(/\\n+/g, ' | '), link: document.querySelector('#trip-legs a.link')?.href || null }`);
+  await run(`const toggle = document.querySelector('#trip-legs button.link'); if (toggle) toggle.click(); await new Promise(r => setTimeout(r, 300));`);
+  await shot('3c-trip-stops');
+  report.tripStops = await run(`return [...document.querySelectorAll('#trip-legs .stops li')].map(l => l.innerText.replace(/\\n+/g, ' '))`);
+  await run(`history.back(); await new Promise(r => setTimeout(r, 800));`);
+  report.backFromTrip = await run(`return [...document.querySelectorAll('.screen')].filter(s => !s.hidden).map(s => s.id).join(',') + ' trips=' + document.querySelectorAll('#trips .trip').length`);
   await run(`[...document.querySelectorAll('#trips .more')].pop().click(); await new Promise(r => setTimeout(r, 3500));`);
   report.afterLater = await run(`return [...document.querySelectorAll('#trips .trip')].map(t => t.querySelector('.clock b').textContent)`);
   await run(`document.querySelector('#trips .more').click(); await new Promise(r => setTimeout(r, 3500));`);

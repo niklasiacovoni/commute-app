@@ -114,6 +114,9 @@ h1, h2, h3, p { margin: 0; }
 }
 
 .bar h1, .bar h2 { flex: 1; font-size: 22px; line-height: 1.2; font-weight: 700; }
+.bar-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.bar-text h1 { flex: none; font-size: 20px; font-variant-numeric: tabular-nums; }
+.bar-sub { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .back {
   display: grid;
@@ -216,6 +219,7 @@ h1, h2, h3, p { margin: 0; }
   color: var(--accent);
   font-size: 16px;
   font-weight: 600;
+  text-decoration: none;
 }
 
 .link:active { text-decoration: underline; }
@@ -381,9 +385,16 @@ h1, h2, h3, p { margin: 0; }
   display: flex;
   flex-direction: column;
   gap: 10px;
+  width: 100%;
   padding: 16px 0;
+  border: 0;
   border-top: 1px solid var(--line);
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--fade-fast);
 }
+
+.trip:active { background: var(--field); }
 
 .trips > .trip:first-child { border-top: 0; }
 .trips .status { padding: 16px 0; }
@@ -495,9 +506,87 @@ h1, h2, h3, p { margin: 0; }
 .row dt { flex: none; color: var(--muted); }
 .row dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 
-/* ---------- The map and what is drawn on it (used again when trip details are built) ---------- */
+/* ---------- One trip: its steps ---------- */
+
+.legs { display: flex; flex-direction: column; }
+
+.leg { display: flex; gap: 12px; padding: 14px 16px; }
+.leg + .leg { border-top: 1px solid var(--line); }
+
+.leg-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px; height: 30px;
+  border-radius: 15px;
+  background: var(--field);
+}
+
+.leg-mark.ride { border-radius: 7px; background: var(--ink); color: var(--ink-text); }
+.leg-mark.end { background: var(--ink); color: var(--ink-text); }
+
+.leg-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.leg-head { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.leg-title { font-size: 16px; font-weight: 600; }
+.leg-sub { color: var(--muted); font-size: 14px; }
+
+.call { display: flex; align-items: baseline; gap: 10px; font-size: 16px; }
+.call .clock { flex: none; min-width: 48px; }
+.call .clock b { font-size: 16px; line-height: 22px; }
+.call .clock s { font-size: 13px; line-height: 16px; }
+.call-name { flex: 1; min-width: 0; font-weight: 600; }
+.call-track { flex: none; color: var(--muted); font-size: 14px; }
+
+.leg .link { min-height: 40px; font-size: 15px; }
+
+.stops { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 4px 0 6px; list-style: none; }
+.stops li { display: flex; gap: 10px; color: var(--muted); font-size: 15px; }
+.stops time { flex: none; min-width: 48px; font-variant-numeric: tabular-nums; }
+
+.notice { display: flex; gap: 8px; margin-top: 4px; padding: 10px 12px; border-radius: var(--radius); background: var(--field); font-size: 14px; }
+.notice .icon { margin-top: 1px; color: var(--warn); }
+
+/* ---------- The map and what is drawn on it ---------- */
+
+.mapbox { position: relative; height: 38dvh; min-height: 240px; overflow: hidden; }
 
 .map { position: absolute; inset: 0; }
+
+.map-note {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px 28px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--card);
+}
+
+.map-note[hidden] { display: none; }
+.map-note p { max-width: 30ch; }
+.map-note .button { color: var(--text); }
+
+/* Clear of Google's own links in the map's bottom right corner. */
+.locate { position: absolute; right: 10px; bottom: 34px; }
+.locate[hidden] { display: none; }
+.locate.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+
+/* Stops along the line: small rings in the line's colour, bigger where you get on and off, solid at the end. */
+/* These sit on Google's map, which is light whatever the phone's mode, so their white and black are fixed. */
+.dot {
+  width: 10px; height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+.dot.change { width: 16px; height: 16px; margin: -8px 0 0 -8px; border-width: 4px; }
+.dot.end { width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 3px solid #ffffff; background: #141414; box-shadow: 0 0 0 1px #141414; }
 
 .me {
   width: 18px; height: 18px;

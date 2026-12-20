@@ -122,6 +122,39 @@ export function placesFromSl(answer) {
 
 const time = (text) => (text ? Date.parse(text) : null);
 const shortName = (point) => (point && ((point.parent && point.parent.disassembledName) || point.disassembledName || point.name)) || '';
+const spot = (coord) => (Array.isArray(coord) && typeof coord[0] === 'number' && typeof coord[1] === 'number' ? { lat: coord[0], lon: coord[1] } : null);
+
+// The line a leg follows on the map, without points repeated one after the other.
+function pathFromSl(coords) {
+  const path = [];
+  for (const coord of coords || []) {
+    const point = spot(coord);
+    const last = path[path.length - 1];
+    if (point && (!last || last.lat !== point.lat || last.lon !== point.lon)) path.push(point);
+  }
+  return path;
+}
+
+// Every stop a ride calls at, the first and the last included, each with the best time known for it.
+function stopsFromSequence(sequence) {
+  return (sequence || [])
+    .map((stop) => ({
+      name: shortName(stop),
+      ...(spot(stop.coord) || {}),
+      time: time(stop.departureTimeEstimated) || time(stop.arrivalTimeEstimated) || time(stop.departureTimePlanned) || time(stop.arrivalTimePlanned),
+    }))
+    .filter((stop) => stop.name);
+}
+
+// What SL has to say about a leg, in words. A notice about the stop is not a disruption of the trip.
+function noticesFromSl(infos) {
+  const notices = [];
+  for (const info of infos || []) {
+    const text = ((info.infoLinks && info.infoLinks[0] && info.infoLinks[0].title) || info.title || info.subtitle || '').trim();
+    if (text && !notices.some((notice) => notice.text === text)) notices.push({ text, disruption: info.type !== 'stopInfo' });
+  }
+  return notices;
+}
 
 function legFromSl(leg) {
   const product = (leg.transportation && leg.transportation.product) || {};
@@ -135,12 +168,14 @@ function legFromSl(leg) {
     arrPlanned,
     arr: time(destination.arrivalTimeEstimated) || arrPlanned,
     seconds: Number(leg.duration) || 0,
-    from: { name: shortName(origin) },
-    to: { name: shortName(destination) },
+    from: { name: shortName(origin), ...(spot(origin.coord) || {}) },
+    to: { name: shortName(destination), ...(spot(destination.coord) || {}) },
+    path: pathFromSl(leg.coords),
   };
 
   if (WALK_CLASSES.includes(product.class)) {
-    return { ...base, kind: 'walk', metres: Number(leg.distance) || 0 };
+    // The walk outdoors ends at the station's entrance; the walk inside goes on to the platform.
+    return { ...base, kind: 'walk', metres: Number(leg.distance) || 0, door: product.class === 100 ? spot(destination.coord) : null };
   }
 
   const transport = leg.transportation || {};
@@ -162,6 +197,8 @@ function legFromSl(leg) {
     tripId: properties.RealtimeTripId || properties.AVMSTripID || '',
     // A notice about the stop ("buses leave from the new terminal") is not a disruption of this trip.
     disrupted: (leg.infos || []).some((info) => info.type !== 'stopInfo'),
+    notices: noticesFromSl(leg.infos),
+    stops: stopsFromSequence(leg.stopSequence),
   };
 }
 
@@ -185,6 +222,8 @@ export function tripsFromSl(answer) {
         last.arr = leg.arr;
         last.arrPlanned = leg.arrPlanned;
         last.to = leg.to;
+        last.door = last.door || leg.door;
+        last.path = [...last.path, ...leg.path];
       } else {
         legs.push(leg);
       }
@@ -202,7 +241,8 @@ export function tripsFromSl(answer) {
     const dep = first.dep;
     const arr = last.arr;
     trips.push({
-      id: `${rides.map((leg) => leg.tripId || leg.line).join('+') || 'walk'}@${dep}`,
+      // The planned time keeps the id the same when the trip runs late, so an open trip can be found again.
+      id: `${rides.map((leg) => leg.tripId || leg.line).join('+') || 'walk'}@${rides.length ? rides[0].depPlanned : dep}`,
       dep,
       depPlanned: first.kind === 'walk' ? dep - startDelay : first.depPlanned,
       arr,

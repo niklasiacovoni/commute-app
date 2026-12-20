@@ -92,7 +92,7 @@ export function markerClass(maps) {
 
 /**
  * Creates the map in `element`. Rejects if the script cannot be loaded.
- * Returns { setUser, setHeading, setStops, setRoute, show, panTo, onUserDrag }.
+ * Returns { setUser, setHeading, drawTrip, setStops, setRoute, show, panTo, onUserDrag }.
  */
 export async function createMap(element, { lat, lon, zoom = 15 }) {
   const key = getKey();
@@ -119,6 +119,8 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
   let beamTurn = 0;
   let stopMarkers = [];
   let routeLine = null;
+  let tripLines = [];
+  let tripDots = [];
   const dragListeners = new Set();
   map.addListener('dragstart', () => dragListeners.forEach((callback) => callback()));
 
@@ -169,6 +171,46 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
       });
     },
 
+    /**
+     * Draws a whole trip and removes the one drawn before.
+     * lines: [{ path: [{ lat, lon }], colour, walk }]   a walk is dotted, a ride is a solid line
+     * dots:  [{ lat, lon, kind: 'end' | 'change' | 'stop', colour, label }]
+     */
+    drawTrip(lines, dots) {
+      tripLines.forEach((line) => line.setMap(null));
+      tripDots.forEach((dot) => dot.setMap(null));
+      tripLines = lines
+        .filter((line) => line.path && line.path.length > 1)
+        .map((line) => {
+          const path = line.path.map((step) => ({ lat: step.lat, lng: step.lon }));
+          if (!line.walk) {
+            return new Polyline({ map, path, strokeColor: line.colour, strokeOpacity: 1, strokeWeight: 5, clickable: false });
+          }
+          return new Polyline({
+            map,
+            path,
+            strokeOpacity: 0,
+            clickable: false,
+            icons: [{
+              icon: { path: maps.SymbolPath.CIRCLE, fillColor: line.colour, fillOpacity: 1, strokeOpacity: 0, scale: 3 },
+              offset: '0',
+              repeat: '11px',
+            }],
+          });
+        });
+      tripDots = dots
+        .filter((dot) => typeof dot.lat === 'number' && typeof dot.lon === 'number')
+        .map((dot) => {
+          const node = document.createElement('div');
+          node.className = `dot ${dot.kind}`;
+          if (dot.colour) node.style.borderColor = dot.colour;
+          if (dot.label) node.setAttribute('aria-label', dot.label);
+          const marker = new HtmlMarker(dot.lat, dot.lon, node);
+          marker.setMap(map);
+          return marker;
+        });
+    },
+
     /** Draws a route as a line, or removes it with null. path: [{ lat, lon }]. */
     setRoute(path, colour) {
       if (routeLine) routeLine.setMap(null);
@@ -193,7 +235,7 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
       }
       const bounds = new maps.LatLngBounds();
       points.forEach((point) => bounds.extend({ lat: point.lat, lng: point.lon }));
-      map.fitBounds(bounds, { top: 76, right: 56, bottom: 48, left: 56 });
+      map.fitBounds(bounds, { top: 36, right: 44, bottom: 40, left: 44 });
       maps.event.addListenerOnce(map, 'idle', () => {
         if (map.getZoom() > 17) map.setZoom(17);
       });
