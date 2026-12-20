@@ -1,0 +1,114 @@
+/* Colours only through these names (the same names NI Dashboard's theme uses). */
+:root {
+  color-scheme: light dark;
+  --bg: #f3f3f1;
+  --card: #ffffff;
+  --line: #dcdcd8;
+  --text: #141414;
+  --muted: #5c5c58;
+  --ink: #141414;
+  --ink-text: #ffffff;
+  --danger: #a3261a;
+  --radius-lg: 16px;
+  --radius: 10px;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #181817;
+    --card: #222221;
+    --line: #363634;
+    --text: #f0f0ee;
+    --muted: #a3a39e;
+    --ink: #f0f0ee;
+    --ink-text: #141414;
+    --danger: #ff8a7a;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 17px/1.4 var(--sans);
+  -webkit-text-size-adjust: 100%;
+}
+
+.shell {
+  max-width: 520px;
+  margin: 0 auto;
+  padding:
+    calc(env(safe-area-inset-top) + 28px)
+    calc(env(safe-area-inset-right) + 20px)
+    calc(env(safe-area-inset-bottom) + 28px)
+    calc(env(safe-area-inset-left) + 20px);
+}
+
+.head h1 {
+  margin: 0;
+  font-size: 34px;
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.lead {
+  margin: 8px 0 24px;
+  color: var(--muted);
+}
+
+.facts {
+  margin: 0 0 20px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 16px;
+}
+
+.row + .row { border-top: 1px solid var(--line); }
+
+.row dt { color: var(--muted); flex: none; }
+
+.row dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.row dd.bad { color: var(--danger); }
+
+.primary {
+  display: block;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: var(--ink-text);
+  font: 600 17px/1 var(--sans);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.primary:disabled { opacity: 1; background: var(--line); color: var(--muted); }
+
+.primary:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 3px;
+}
+
+.hint {
+  margin: 20px 0 0;
+  color: var(--muted);
+  font-size: 15px;
+}

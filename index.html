@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Pendla</title>
+  <meta name="description" content="Resor i Stockholm med livedata.">
+  <meta name="theme-color" content="#f3f3f1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#181817" media="(prefers-color-scheme: dark)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Pendla">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="head">
+      <h1 id="app-name">Pendla</h1>
+      <p class="lead">Steg 1: ett tomt skal. Kartan kommer i nästa steg.</p>
+    </header>
+
+    <dl class="facts" aria-label="Status">
+      <div class="row">
+        <dt>Version</dt>
+        <dd id="f-version">–</dd>
+      </div>
+      <div class="row">
+        <dt>På hemskärmen</dt>
+        <dd id="f-installed">–</dd>
+      </div>
+      <div class="row">
+        <dt>Första öppning</dt>
+        <dd id="f-first">–</dd>
+      </div>
+      <div class="row">
+        <dt>Nätverk</dt>
+        <dd id="f-online">–</dd>
+      </div>
+      <div class="row">
+        <dt>Plats</dt>
+        <dd id="f-place" aria-live="polite">Inte testad</dd>
+      </div>
+    </dl>
+
+    <button id="b-place" class="primary" type="button">Testa min plats</button>
+
+    <p id="hint" class="hint" hidden>
+      Lägg appen på hemskärmen: tryck på Dela i Safari och välj ”Lägg till på hemskärmen”.
+    </p>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

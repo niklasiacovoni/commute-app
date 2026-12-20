@@ -1,0 +1,13 @@
+# Working notes stay on the computer, not in the public repo.
+PLAN.md
+CLAUDE.md
+
+# Keys, saved places and metro data are entered on the phone, never kept here.
+*.local.*
+secrets*
+data/private/
+
+node_modules/
+.DS_Store
+Thumbs.db
+*conflicted copy*
