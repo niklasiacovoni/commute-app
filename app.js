@@ -14,8 +14,9 @@ import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
 import { CALLS_A_DAY, callsToday, getTrafiklabKey, setTrafiklabKey, trafiklab } from './src/providers/trafiklab.js';
 import { findVehicle, matchRide, rideToFollow } from './src/vehicles.js';
 import { tripTrouble } from './src/trouble.js';
+import { countdown } from './src/countdown.js';
 
-export const VERSION = '0.11';
+export const VERSION = '0.12';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -66,6 +67,7 @@ const state = {
   trip: null, // the trip that is open
   openStops: new Set(), // rides whose stops are folded out, by their place in the trip
   tripTimer: null,
+  heroTimer: null,
   map: null,
   mapStarting: false,
   mapBroken: false, // Google refused the key: a new one needs the page to start over
@@ -153,12 +155,26 @@ function ftRow(label, place, placeholder, end) {
   return row;
 }
 
+// On the trip list the two ends share one line: just the names, an arrow between.
+function ftShort(label, place, placeholder, end) {
+  const row = el('button', 'ft-row');
+  row.type = 'button';
+  row.append(el('span', place ? 'ft-name' : 'ft-name empty', place ? place.name : placeholder));
+  row.setAttribute('aria-label', `${label}: ${place ? place.name : placeholder}. Ändra`);
+  row.addEventListener('click', () => openPlace(end));
+  return row;
+}
+
 function renderFt(container) {
   const swap = el('button', 'round ft-swap');
   swap.type = 'button';
   swap.setAttribute('aria-label', 'Byt plats på Från och Till');
-  swap.append(iconEl('swap', 22));
+  swap.append(iconEl('swap', 20));
   swap.addEventListener('click', swapEnds);
+  if (container.classList.contains('compact')) {
+    container.replaceChildren(ftShort('Från', state.from, 'Varifrån?', 'from'), iconEl('forward', 17), ftShort('Till', state.to, 'Vart?', 'to'), swap);
+    return;
+  }
   container.replaceChildren(
     ftRow('Från', state.from, 'Varifrån?', 'from'),
     ftRow('Till', state.to, 'Vart ska du?', 'to'),
@@ -179,13 +195,14 @@ function swapEnds() {
 const today = () => stockholm(Date.now()).date;
 
 function whenButton(button) {
-  button.replaceChildren(iconEl('clock', 20), document.createTextNode(whenLabel(state.when, today())));
+  const fold = iconEl('open', 18);
+  fold.classList.add('quiet');
+  button.replaceChildren(iconEl('clock', 19), document.createTextNode(whenLabel(state.when, today())), fold);
 }
 
 function renderStart() {
   renderFt($('ft-start'));
   whenButton($('b-when-start'));
-  $('b-go').hidden = !(state.from && state.to);
   renderSaved();
   loadSavedNext();
 }
@@ -206,7 +223,7 @@ const savedNow = () => state.saved.find((item) => state.from && state.to && item
 function renderSaveButton() {
   const button = $('b-save');
   button.hidden = !(state.from && state.to);
-  button.replaceChildren(document.createTextNode(savedNow() ? 'Sparad' : 'Spara resan'), iconEl('star', 20));
+  button.replaceChildren(iconEl('star', 19), document.createTextNode(savedNow() ? 'Sparad' : 'Spara resan'));
   button.setAttribute('aria-label', savedNow() ? 'Resan är sparad. Visa sparade resor' : 'Spara resan');
 }
 
@@ -229,40 +246,48 @@ function openSaved(item) {
   searchTrips();
 }
 
-// The line on a saved card: what to take, when to leave, when you are there.
-function savedNextLine(item) {
-  const line = el('span', 'saved-next');
-  const next = state.savedNext.get(item.id);
-  if (!next) {
-    line.textContent = 'Hämtar nästa avgång…';
-  } else if (next.problem) {
-    line.textContent = next.problem === 'nolocation' ? 'Din plats behövs för den här resan.' : next.problem === 'none' ? 'Ingen resa just nu.' : 'Nästa avgång kunde inte hämtas.';
-  } else {
-    const trip = next.trip;
-    trip.legs.filter((leg) => leg.kind === 'ride').forEach((leg) => {
-      const mode = el('span', 'mode');
-      mode.append(iconEl(leg.mode, 16, describeModes([leg.mode])));
-      line.append(mode, lineBadge(leg));
-    });
-    const minutes = Math.max(0, Math.round((trip.dep - Date.now()) / 60000));
-    const verb = trip.legs[0].kind === 'walk' ? 'Gå' : 'Går';
-    line.append(el('b', '', minutes === 0 ? `${verb} nu` : `${verb} om ${minutes} min`), document.createTextNode(`framme ${clock(trip.arr)}`));
-  }
-  return line;
+// The big number and what it counts: "Gå om" 4 "min", and on a saved commute when you are there.
+function countBox(trip, withArrival) {
+  const count = countdown(trip, Date.now());
+  const box = el('span', 'count');
+  const label = el('span', 'count-label');
+  if (trip.legs.some((leg) => leg.live)) label.append(el('i', 'live-dot'));
+  label.append(document.createTextNode(count.label));
+  const number = el('span', count.unit ? 'count-number' : 'count-number plain', count.number);
+  if (count.unit) number.append(el('small', '', count.unit));
+  box.append(label, number);
+  if (withArrival) box.append(el('span', 'count-foot', `framme ${clock(trip.arr)}`));
+  return box;
 }
 
+// A saved commute: its name and what to take on the left, the minutes until you leave on the right.
 function savedCard(item, index) {
   const card = el('button', 'saved-card');
   card.type = 'button';
   card.dataset.id = item.id;
-  card.append(el('span', 'saved-name', item.name));
-  if (index < SAVED_WITH_NEXT) card.append(savedNextLine(item));
+  const text = el('span', 'saved-text');
+  text.append(el('span', 'saved-name', item.name));
+  const route = `${item.from.name} → ${item.to.name}`;
+  if (item.name !== route) text.append(el('span', 'saved-route', route));
+  card.append(text);
+  if (index < SAVED_WITH_NEXT) {
+    const next = state.savedNext.get(item.id);
+    if (!next) {
+      text.append(el('span', 'saved-note', 'Hämtar nästa avgång…'));
+    } else if (next.problem) {
+      text.append(el('span', 'saved-note', next.problem === 'nolocation' ? 'Din plats behövs för den här resan.' : next.problem === 'none' ? 'Ingen resa just nu.' : 'Nästa avgång kunde inte hämtas.'));
+    } else {
+      text.append(legParts(next.trip.legs.filter((leg) => leg.kind === 'ride')));
+      card.append(countBox(next.trip, true));
+    }
+  }
   card.addEventListener('click', () => openSaved(item));
   return card;
 }
 
 function renderSaved() {
-  $('saved').hidden = state.saved.length === 0;
+  $('saved-empty').hidden = state.saved.length > 0;
+  $('b-saved-edit').hidden = state.saved.length === 0;
   $('saved-list').replaceChildren(...state.saved.map(savedCard));
 }
 
@@ -375,7 +400,7 @@ function placeRow(place) {
   row.type = 'button';
   const mode = place.modes && place.modes[0];
   const badge = el('span', !isHere(place) && mode ? 'place-icon filled' : 'place-icon');
-  badge.append(iconEl(isHere(place) ? 'here' : mode || 'pin', 22));
+  badge.append(iconEl(isHere(place) ? 'here' : mode || 'pin', 19));
   const text = el('span', 'place-text');
   text.append(el('span', 'place-name', place.name));
   const kind = place.kind === 'stop' ? describeModes(place.modes || []) : place.kind === 'address' ? 'Adress' : place.kind === 'place' ? 'Plats' : '';
@@ -389,7 +414,7 @@ function placeRow(place) {
 }
 
 function placeList(places) {
-  const list = el('div', 'card places');
+  const list = el('div', 'places');
   places.forEach((place) => list.append(placeRow(place)));
   return list;
 }
@@ -551,31 +576,18 @@ function lineBadge(leg) {
 
 function modeSquare(name, label) {
   const square = el('span', 'mode');
-  square.append(iconEl(name, 20, label));
+  square.append(iconEl(name, 18, label));
   return square;
 }
 
 const walkMinutes = (leg) => Math.max(1, Math.round(leg.seconds / 60));
 const walkLength = (leg) => (leg.metres > 0 ? formatDistance(leg.metres) : `${walkMinutes(leg)} min`);
 
-// Laid out as in the SL app: the times and the total, where the first ride leaves from, then each part.
-function tripRow(trip) {
-  const row = el('button', 'trip');
-  row.type = 'button';
-  row.addEventListener('click', () => openTrip(trip));
-
-  const times = el('div', 'trip-times');
-  const clocks = el('span', 'trip-clock');
-  clocks.append(clockCell(trip.dep, trip.depPlanned), iconEl('forward', 22), clockCell(trip.arr, trip.arrPlanned));
-  times.append(clocks, el('span', 'trip-total', formatDuration(trip.minutes)));
-  row.append(times);
-
-  const firstRide = trip.legs.find((leg) => leg.kind === 'ride');
-  if (firstRide) row.append(el('span', 'trip-from', `${clock(firstRide.dep)} från ${firstRide.from.name}`));
-
-  const legs = el('div', 'trip-legs');
-  trip.legs.forEach((leg, index) => {
-    if (index > 0) legs.append(el('span', 'leg-dot'));
+// The parts of a trip in a row: a tile and the distance for a walk, a tile and the line's badge for a ride.
+function legParts(legs) {
+  const row = el('span', 'trip-legs');
+  legs.forEach((leg, index) => {
+    if (index > 0) row.append(el('span', 'leg-dot'));
     const part = el('span', 'leg-part');
     if (leg.kind === 'walk') {
       part.append(modeSquare('walk', 'Gå'), el('span', 'walk-box', walkLength(leg)));
@@ -584,13 +596,31 @@ function tripRow(trip) {
       if (leg.cancelled) part.append(el('span', 'cancelled', 'Inställd'));
       else if (leg.notices.length) {
         const warning = el('span', 'warn');
-        warning.append(iconEl('warning', 26, 'Meddelande om resan'));
+        warning.append(iconEl('warning', 20, 'Meddelande om resan'));
         part.append(warning);
       }
     }
-    legs.append(part);
+    row.append(part);
   });
-  row.append(legs);
+  return row;
+}
+
+// The times in big type and the total, where the first ride leaves from, then each part.
+function tripRow(trip) {
+  const row = el('button', 'trip');
+  row.type = 'button';
+  row.addEventListener('click', () => openTrip(trip));
+
+  const times = el('span', 'trip-times');
+  const clocks = el('span', 'trip-clock');
+  clocks.append(clockCell(trip.dep, trip.depPlanned), iconEl('forward', 20), clockCell(trip.arr, trip.arrPlanned));
+  times.append(clocks, el('span', 'trip-total', formatDuration(trip.minutes)));
+  row.append(times);
+
+  const firstRide = trip.legs.find((leg) => leg.kind === 'ride');
+  if (firstRide) row.append(el('span', 'trip-from', `${clock(firstRide.dep)} från ${firstRide.from.name}`));
+
+  row.append(legParts(trip.legs));
   return row;
 }
 
@@ -599,7 +629,7 @@ function moreButton(direction) {
   button.type = 'button';
   const busy = state.loadingMore === direction;
   button.disabled = Boolean(state.loadingMore);
-  button.append(iconEl(direction === 'earlier' ? 'up' : 'down', 20), document.createTextNode(busy ? 'Hämtar…' : direction === 'earlier' ? 'Tidigare resor' : 'Senare resor'));
+  button.append(iconEl(direction === 'earlier' ? 'up' : 'down', 18), document.createTextNode(busy ? 'Hämtar…' : direction === 'earlier' ? 'Tidigare resor' : 'Senare resor'));
   button.addEventListener('click', () => loadMore(direction));
   return button;
 }
@@ -747,7 +777,7 @@ function lineColumn(kind, colour) {
 
 function walkCard(leg, index, trip) {
   const last = index === trip.legs.length - 1;
-  const card = el('div', 'card leg-card');
+  const card = el('div', 'leg-card');
   const body = el('div', 'lc-body');
 
   const top = el('div', 'lc-top');
@@ -771,7 +801,7 @@ function walkCard(leg, index, trip) {
 }
 
 function rideCard(leg, index) {
-  const card = el('div', 'card leg-card');
+  const card = el('div', 'leg-card');
   const body = el('div', 'lc-body');
   const word = RIDE_WORD[leg.mode] || 'Linje';
 
@@ -782,12 +812,15 @@ function rideCard(leg, index) {
   body.append(top);
 
   if (leg.cancelled) body.append(el('span', 'cancelled', 'Inställd'));
-  if (leg.platform) body.append(el('span', 'lc-sub', `${PLATFORM_WORD[leg.mode] || 'Läge'} ${leg.platform}`));
+  const facts = el('div', 'lc-facts');
+  // A bus stand named like its stop says nothing new.
+  if (leg.platform && leg.platform !== leg.from.name) facts.append(el('span', 'lc-place', `${PLATFORM_WORD[leg.mode] || 'Läge'} ${leg.platform}`));
   if (CROWDING[leg.crowding]) {
     const chip = el('span', 'chip-quiet');
-    chip.append(iconEl('crowd', 18), document.createTextNode(CROWDING[leg.crowding]));
-    body.append(chip);
+    chip.append(iconEl('crowd', 15), document.createTextNode(CROWDING[leg.crowding]));
+    facts.append(chip);
   }
+  if (facts.childNodes.length) body.append(facts);
   body.append(el('span', 'lc-sub', `${word} ${leg.line}${leg.direction ? ` mot ${leg.direction}` : ''}`));
 
   if (state.vehicle && state.vehicle.index === index) {
@@ -797,7 +830,7 @@ function rideCard(leg, index) {
 
   leg.notices.forEach((notice) => {
     const box = el('div', 'notice');
-    box.append(iconEl('warning', 26, 'Meddelande'), el('p', '', notice.text));
+    box.append(iconEl('warning', 18, 'Meddelande'), el('p', '', notice.text));
     body.append(box);
   });
 
@@ -807,7 +840,7 @@ function rideCard(leg, index) {
     const toggle = el('button', 'link');
     toggle.type = 'button';
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.append(document.createTextNode(`${open ? 'Dölj' : 'Visa'} ${between.length} ${between.length === 1 ? 'hållplats' : 'hållplatser'}`), iconEl(open ? 'close' : 'open', 22));
+    toggle.append(document.createTextNode(`${open ? 'Dölj' : 'Visa'} ${between.length} ${between.length === 1 ? 'hållplats' : 'hållplatser'}`), iconEl(open ? 'close' : 'open', 20));
     toggle.addEventListener('click', () => {
       if (open) state.openStops.delete(index);
       else state.openStops.add(index);
@@ -846,21 +879,25 @@ function transferRow(minutes, ride) {
   if (missed) row.classList.add('missed');
   row.append(
     el('span', 'transfer-time', minutes >= 1 ? `${minutes} min` : ''),
-    iconEl('down', 20),
+    iconEl('down', 18),
     el('span', '', missed ? 'Bytet hinns inte' : `Byte till ${(RIDE_WORD[ride.mode] || 'nästa linje').toLowerCase()}`),
   );
   return row;
+}
+
+// The number on top of the trip: minutes until you leave, then minutes until you are there.
+function renderHero() {
+  if (state.trip) $('trip-hero').replaceChildren(countBox(state.trip, false));
 }
 
 function renderTrip() {
   const trip = state.trip;
   if (!trip) return;
 
-  const duration = el('span', 'summary-item');
-  duration.append(iconEl('clock', 22), document.createTextNode(formatDuration(trip.minutes)));
-  const changes = el('span', 'summary-item');
-  changes.append(iconEl('transfer', 22), document.createTextNode(trip.changes === 0 ? 'Inga byten' : trip.changes === 1 ? '1 byte' : `${trip.changes} byten`));
-  $('trip-summary').replaceChildren(duration, changes);
+  $('trip-route').textContent = `${state.from ? state.from.name : trip.legs[0].from.name} → ${state.to ? state.to.name : trip.legs[trip.legs.length - 1].to.name}`;
+  renderHero();
+  const changes = trip.changes === 0 ? 'inga byten' : trip.changes === 1 ? '1 byte' : `${trip.changes} byten`;
+  $('trip-summary').textContent = `${clock(trip.dep)} → ${clock(trip.arr)} · ${formatDuration(trip.minutes)} · ${changes}`;
 
   // Late, cancelled, or a change that cannot be made: said plainly on top, with a way to other trips.
   const trouble = tripTrouble(trip);
@@ -871,8 +908,8 @@ function renderTrip() {
     others.type = 'button';
     others.addEventListener('click', otherTrips);
     const words = el('div', 'alert-words');
-    words.append(iconEl('warning', 26), el('p', '', trouble.text));
-    alert.className = `card alert ${trouble.kind}`;
+    words.append(iconEl('warning', 20), el('p', '', trouble.text));
+    alert.className = `alert ${trouble.kind}`;
     alert.replaceChildren(words, others);
   }
 
@@ -1193,9 +1230,13 @@ function enterTrip() {
   watchPosition();
   keepTripFresh();
   followVehicle();
+  clearInterval(state.heroTimer);
+  state.heroTimer = setInterval(renderHero, 15000); // the number follows the clock; nothing is fetched for it
 }
 
 function leaveTrip() {
+  clearInterval(state.heroTimer);
+  state.heroTimer = null;
   stopWatchingPosition();
   stopFollowingVehicle();
   clearTimeout(state.tripTimer);
@@ -1416,7 +1457,7 @@ function start() {
     button.append(iconEl('back', 24));
     button.addEventListener('click', () => history.back());
   });
-  $('place-search-icon').append(iconEl('search', 22));
+  $('place-search-icon').append(iconEl('search', 20));
   $('when-day-icon').append(iconEl('calendar', 20));
   $('when-time-icon').append(iconEl('clock', 20));
 
@@ -1424,9 +1465,15 @@ function start() {
 
   $('b-when-start').addEventListener('click', openWhen);
   $('b-when-results').addEventListener('click', openWhen);
+  $('b-go').append(iconEl('search', 20), document.createTextNode('Sök resa'));
   $('b-go').addEventListener('click', () => {
-    go('results');
-    searchTrips();
+    // Nothing to search for yet: the button takes you to what is missing.
+    if (!state.to) openPlace('to');
+    else if (!state.from) openPlace('from');
+    else {
+      go('results');
+      searchTrips();
+    }
   });
   $('i-place').addEventListener('input', onPlaceTyped);
   $('i-place').addEventListener('keydown', (event) => {

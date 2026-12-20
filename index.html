@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Pendla</title>
   <meta name="description" content="Resor i Stockholm med livedata.">
-  <meta name="theme-color" content="#f3f3f1" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#efefec" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#181817" media="(prefers-color-scheme: dark)">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -21,51 +21,58 @@
 
   <!-- Start: where from, where to, when. No map here. -->
   <main id="s-start" class="screen">
-    <header class="top">
-      <h1>Pendla</h1>
-      <button id="b-settings" class="round" type="button" aria-label="Inställningar"></button>
-    </header>
-    <div id="ft-start" class="card ft"></div>
-    <div class="actions">
-      <button id="b-when-start" class="chip" type="button"></button>
+    <div class="band">
+      <header class="top">
+        <h1>Pendla</h1>
+        <button id="b-settings" class="round flat" type="button" aria-label="Inställningar"></button>
+      </header>
+      <div id="ft-start" class="ft"></div>
+      <div class="actions">
+        <button id="b-when-start" class="button" type="button"></button>
+        <button id="b-go" class="button primary grow" type="button"></button>
+      </div>
     </div>
-    <button id="b-go" class="button primary wide" type="button" hidden>Visa resor</button>
-
-    <section id="saved" class="saved" aria-labelledby="saved-title" hidden>
-      <div class="saved-head">
+    <section id="saved" class="sheet" aria-labelledby="saved-title">
+      <div class="sheet-head">
         <h2 id="saved-title">Sparade resor</h2>
-        <button id="b-saved-edit" class="link" type="button">Ändra</button>
+        <button id="b-saved-edit" class="button small" type="button">Ändra</button>
       </div>
       <div id="saved-list" class="saved-list"></div>
+      <p id="saved-empty" class="hint" hidden>Inga sparade resor än. Sök en resa och tryck på Spara resan.</p>
     </section>
   </main>
 
   <!-- Typing a start or a destination. -->
   <main id="s-place" class="screen" hidden>
-    <header class="bar">
-      <button class="back" type="button" data-back aria-label="Tillbaka"></button>
-      <h1 id="place-title">Till</h1>
-    </header>
-    <label class="search">
-      <span id="place-search-icon" class="search-icon"></span>
-      <span class="sr-only">Sök hållplats, station eller adress</span>
-      <input id="i-place" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Hållplats, station eller adress">
-    </label>
-    <div id="place-list" aria-live="polite"></div>
+    <div class="band">
+      <header class="bar">
+        <button class="back" type="button" data-back aria-label="Tillbaka"></button>
+        <h1 id="place-title">Till</h1>
+      </header>
+      <label class="search">
+        <span id="place-search-icon" class="search-icon"></span>
+        <span class="sr-only">Sök hållplats, station eller adress</span>
+        <input id="i-place" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Hållplats, station eller adress">
+      </label>
+    </div>
+    <div id="place-list" class="sheet" aria-live="polite"></div>
   </main>
 
   <!-- When to travel. -->
   <main id="s-when" class="screen" hidden>
-    <header class="bar">
-      <button class="back" type="button" data-back aria-label="Tillbaka"></button>
-      <h1>När vill du resa?</h1>
-    </header>
-    <div class="segments" role="group" aria-label="När">
-      <button type="button" data-when="now">Åka nu</button>
-      <button type="button" data-when="dep">Avgång</button>
-      <button type="button" data-when="arr">Ankomst</button>
+    <div class="band">
+      <header class="bar">
+        <button class="back" type="button" data-back aria-label="Tillbaka"></button>
+        <h1>När?</h1>
+      </header>
+      <div class="segments" role="group" aria-label="När vill du resa?">
+        <button type="button" data-when="now">Åka nu</button>
+        <button type="button" data-when="dep">Avgång</button>
+        <button type="button" data-when="arr">Ankomst</button>
+      </div>
     </div>
-    <div id="when-fields" class="card" hidden>
+    <div class="sheet">
+    <div id="when-fields" hidden>
       <label class="field-row">
         <span id="when-day-icon" class="field-icon"></span>
         <span class="field-name">Dag</span>
@@ -79,59 +86,75 @@
     </div>
     <p id="when-hint" class="hint"></p>
     <div class="spacer"></div>
-    <button id="b-when-done" class="button primary wide" type="button">Klar</button>
+    <div class="sheet-foot"><button id="b-when-done" class="button primary wide" type="button">Klar</button></div>
+    </div>
   </main>
 
   <!-- Trips found. -->
   <main id="s-results" class="screen" hidden>
-    <header class="bar">
-      <button class="back" type="button" data-back aria-label="Tillbaka"></button>
-      <h1>Reseförslag</h1>
-    </header>
-    <div id="ft-results" class="card ft"></div>
-    <div class="actions spread">
-      <button id="b-when-results" class="link" type="button"></button>
-      <button id="b-save" class="link" type="button" hidden></button>
+    <div class="band">
+      <header class="bar">
+        <button class="back" type="button" data-back aria-label="Tillbaka"></button>
+        <h1 class="big">Resor</h1>
+      </header>
+      <div id="ft-results" class="ft compact"></div>
+      <div class="actions spread">
+        <button id="b-when-results" class="button small" type="button"></button>
+        <button id="b-save" class="link" type="button" hidden></button>
+      </div>
     </div>
-    <div id="trips" class="card trips" aria-live="polite"></div>
+    <div class="sheet">
+      <div id="trips" class="trips" aria-live="polite"></div>
+    </div>
   </main>
 
   <!-- One trip: the map with the route, then every step. The only screen that loads a map. -->
   <main id="s-trip" class="screen" hidden>
-    <header class="bar">
-      <button class="back" type="button" data-back aria-label="Tillbaka"></button>
-      <h1>Resedetaljer</h1>
-    </header>
-    <div class="card tripmap">
-      <div class="mapbox">
-        <div id="map" class="map" role="application" aria-label="Karta över resan"></div>
-        <div id="map-note" class="map-note" hidden>
-          <p id="map-note-text"></p>
-          <button id="map-note-action" class="button" type="button" hidden></button>
-        </div>
-        <button id="b-locate" class="round locate" type="button" aria-label="Visa mig och resan på kartan" hidden></button>
+    <div class="band">
+      <header class="bar">
+        <button class="back" type="button" data-back aria-label="Tillbaka"></button>
+        <h1 id="trip-route" class="route">Resan</h1>
+      </header>
+      <div class="hero">
+        <div id="trip-hero" aria-live="polite"></div>
+        <p id="trip-summary" class="summary"></p>
       </div>
-      <div id="trip-summary" class="summary"></div>
+      <div id="trip-alert" class="alert" role="alert" hidden></div>
+      <div class="tripmap">
+        <div class="mapbox">
+          <div id="map" class="map" role="application" aria-label="Karta över resan"></div>
+          <div id="map-note" class="map-note" hidden>
+            <p id="map-note-text"></p>
+            <button id="map-note-action" class="button" type="button" hidden></button>
+          </div>
+          <button id="b-locate" class="round locate" type="button" aria-label="Visa mig och resan på kartan" hidden></button>
+        </div>
+      </div>
     </div>
-    <div id="trip-alert" class="card alert" role="alert" hidden></div>
-    <div id="trip-legs" class="legs" aria-live="polite"></div>
+    <div class="sheet">
+      <div id="trip-legs" class="legs" aria-live="polite"></div>
+    </div>
   </main>
 
   <!-- Saved commutes: rename, move, remove. -->
   <main id="s-saved" class="screen" hidden>
-    <header class="bar">
-      <button class="back" type="button" data-back aria-label="Tillbaka"></button>
-      <h1>Sparade resor</h1>
-    </header>
-    <p id="saved-hint" class="hint">Skriv i fältet för att byta namn. Pilarna flyttar resan upp eller ner.</p>
-    <div id="saved-edit" class="saved-list"></div>
-    <div class="actions">
-      <button id="b-saved-undo" class="button" type="button" hidden>Ångra borttagningen</button>
+    <div class="band">
+      <header class="bar">
+        <button class="back" type="button" data-back aria-label="Tillbaka"></button>
+        <h1>Sparade resor</h1>
+      </header>
+      <p id="saved-hint" class="hint">Skriv i fältet för att byta namn. Pilarna flyttar resan upp eller ner.</p>
+    </div>
+    <div class="sheet">
+      <div id="saved-edit" class="saved-list"></div>
+      <div class="actions">
+        <button id="b-saved-undo" class="button" type="button" hidden>Ångra borttagningen</button>
+      </div>
     </div>
   </main>
 
   <dialog id="settings" class="panel" aria-labelledby="settings-title">
-    <header class="bar panel-head">
+    <header class="panel-head">
       <h2 id="settings-title">Inställningar</h2>
       <button id="b-close" class="round flat" type="button" aria-label="Stäng">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -194,7 +217,7 @@
           <div class="row"><dt>Första öppning</dt><dd id="f-first">–</dd></div>
           <div class="row"><dt>Öppnas utan nät</dt><dd id="f-offline">Kontrollerar…</dd></div>
         </dl>
-        <p class="note">Bygger på information från <a href="https://www.trafiklab.se" target="_blank" rel="noopener">Trafiklab.se</a> och SL. Ikoner: Material Symbols från Google, Apache 2.0.</p>
+        <p class="note">Bygger på information från <a href="https://www.trafiklab.se" target="_blank" rel="noopener">Trafiklab.se</a> och SL. Ikoner: Material Symbols från Google, Apache 2.0. Typsnitt: Instrument Sans och JetBrains Mono, SIL Open Font License.</p>
       </section>
     </div>
   </dialog>

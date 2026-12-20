@@ -2,7 +2,7 @@
 // Network first: a new version shows the next time the app is opened with a connection.
 // Requests to other hosts (SL, Trafiklab, Google) are never touched.
 
-const CACHE = 'shell-v9';
+const CACHE = 'shell-v10';
 const SHELL = [
   './',
   'index.html',
@@ -21,6 +21,12 @@ const SHELL = [
   'src/gtfs-rt.js',
   'src/vehicles.js',
   'src/trouble.js',
+  'src/countdown.js',
+  'fonts/instrument-sans-latin-400-normal.woff2',
+  'fonts/instrument-sans-latin-500-normal.woff2',
+  'fonts/instrument-sans-latin-600-normal.woff2',
+  'fonts/jetbrains-mono-latin-400-normal.woff2',
+  'fonts/jetbrains-mono-latin-500-normal.woff2',
   'src/providers/trafiklab.js',
   'src/providers/sl.js',
   'src/providers/sl-data.js',
