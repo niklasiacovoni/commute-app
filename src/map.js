@@ -92,7 +92,7 @@ export function markerClass(maps) {
 
 /**
  * Creates the map in `element`. Rejects if the script cannot be loaded.
- * Returns { setUser, setHeading, drawTrip, setVehicle, setStops, setRoute, show, panTo, onUserDrag }.
+ * Returns { setUser, setHeading, drawTrip, setVehicle, setTrains, setStops, setRoute, show, panTo, onUserDrag }.
  */
 export async function createMap(element, { lat, lon, zoom = 15 }) {
   const key = getKey();
@@ -122,6 +122,8 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
   let tripLines = [];
   let tripDots = [];
   let vehicleMarker = null;
+  // `Map` is Google's map in here, so the plain kind is asked for by its full name.
+  const trainMarkers = new globalThis.Map(); // train id -> marker
   const dragListeners = new Set();
   map.addListener('dragstart', () => dragListeners.forEach((callback) => callback()));
 
@@ -237,6 +239,35 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
       node.style.background = vehicle.colour;
       node.setAttribute('aria-label', vehicle.label);
       vehicleMarker.moveTo(vehicle.lat, vehicle.lon);
+    },
+
+    /**
+     * The other trains: a small badge each. trains: [{ id, lat, lon, text, colour, label }].
+     * A train already on the map is moved, a new one is added, one no longer in the list is taken away.
+     */
+    setTrains(trains) {
+      const seen = new Set();
+      for (const train of trains) {
+        seen.add(train.id);
+        let marker = trainMarkers.get(train.id);
+        if (!marker) {
+          const node = document.createElement('div');
+          node.className = 'train';
+          marker = new HtmlMarker(train.lat, train.lon, node);
+          marker.setMap(map);
+          trainMarkers.set(train.id, marker);
+        }
+        const node = marker.element;
+        if (node.textContent !== train.text) node.textContent = train.text;
+        node.style.background = train.colour;
+        node.setAttribute('aria-label', train.label);
+        marker.moveTo(train.lat, train.lon);
+      }
+      for (const [id, marker] of trainMarkers) {
+        if (seen.has(id)) continue;
+        marker.setMap(null);
+        trainMarkers.delete(id);
+      }
     },
 
     /** Draws a route as a line, or removes it with null. path: [{ lat, lon }]. */

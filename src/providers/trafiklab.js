@@ -28,27 +28,39 @@ function problem(kind) {
   return Object.assign(new Error(kind), { [kind]: true });
 }
 
-async function feed(operator, name) {
+const latest = new Map(); // feed -> { at, answer }: the last answer, shared by everything that asks
+
+// `maxAge`: an answer this fresh is used again instead of fetching. Two parts of the app following
+// vehicles at the same time then cost one call, not two.
+function feed(operator, name, maxAge = 0) {
+  const id = `${operator}/${name}`;
+  const had = latest.get(id);
+  if (had && Date.now() - had.at <= maxAge) return had.answer;
   const key = getTrafiklabKey();
-  if (!key) throw problem('noKey');
-  if (callsToday() >= CALLS_A_DAY) throw problem('limit');
+  if (!key) return Promise.reject(problem('noKey'));
+  if (callsToday() >= CALLS_A_DAY) return Promise.reject(problem('limit'));
   settings.set(CALLS_NAME, { day: today(), count: callsToday() + 1 });
 
-  const response = await fetch(`${BASE}/${operator}/${name}.pb?key=${encodeURIComponent(key)}`);
-  if (response.status === 429) throw problem('limit');
-  if (response.status === 401 || response.status === 403) throw problem('badKey');
-  if (!response.ok) throw new Error(`Trafiklab svarade ${response.status}`);
-  return readFeed(new Uint8Array(await response.arrayBuffer()));
+  const answer = (async () => {
+    const response = await fetch(`${BASE}/${operator}/${name}.pb?key=${encodeURIComponent(key)}`);
+    if (response.status === 429) throw problem('limit');
+    if (response.status === 401 || response.status === 403) throw problem('badKey');
+    if (!response.ok) throw new Error(`Trafiklab svarade ${response.status}`);
+    return readFeed(new Uint8Array(await response.arrayBuffer()));
+  })();
+  latest.set(id, { at: Date.now(), answer });
+  answer.catch(() => { if (latest.get(id) && latest.get(id).answer === answer) latest.delete(id); });
+  return answer;
 }
 
 export const trafiklab = {
   /** Every vehicle with a position right now: [{ tripId, vehicleId, lat, lon, bearing, speed, time }]. About 13 to 60 KB. */
-  async vehicles(operator = 'sl') {
-    return (await feed(operator, 'VehiclePositions')).vehicles;
+  async vehicles({ maxAge = 0, operator = 'sl' } = {}) {
+    return (await feed(operator, 'VehiclePositions', maxAge)).vehicles;
   },
 
   /** Every trip that is running, with its stops and times. Bigger (100 KB and up): asked for only to find a ride's trip. */
-  async tripUpdates(operator = 'sl') {
-    return (await feed(operator, 'TripUpdates')).trips;
+  async tripUpdates({ maxAge = 0, operator = 'sl' } = {}) {
+    return (await feed(operator, 'TripUpdates', maxAge)).trips;
   },
 };

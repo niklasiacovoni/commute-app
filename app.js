@@ -16,8 +16,10 @@ import { findVehicle, matchRide, rideToFollow } from './src/vehicles.js';
 import { tripTrouble } from './src/trouble.js';
 import { countdown } from './src/countdown.js';
 import { describeBackup, makeBackup, readBackup } from './src/backup.js';
+import { boardsToAsk, metroTrips, settleFromBoard, trainsOnMap } from './src/metro.js';
+import { METRO_AREAS } from './src/metro-areas.js';
 
-export const VERSION = '0.13';
+export const VERSION = '0.14';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -29,6 +31,8 @@ const SAVED_WITH_NEXT = 4; // this many saved commutes show their next departure
 const VEHICLE_EVERY = 10000; // how often the vehicle's position is fetched while its trip is open
 const MATCH_EVERY = 90000; // how often the feed is asked which trip a ride is, until it is found
 const VEHICLE_FROM = 45 * 60000; // a ride further away than this is not looked for yet
+const METRO_TRIPS_EVERY = 120000; // how often the feed is asked which metro trains are running
+const FEED_FRESH = 9500; // a list of positions this new is used again, so two followers cost one call
 const VEHICLE_IN_VIEW = 12000; // metres: a vehicle nearer the trip than this is brought into the map's view
 
 const $ = (id) => document.getElementById(id);
@@ -80,6 +84,9 @@ const state = {
   vehicleRun: 0,
   vehicleTimer: null,
   vehicleShown: '',
+  metro: { trips: new Map(), lines: new Map(), tripsAt: 0 }, // the metro trains running and the lines settled for them
+  metroRun: 0,
+  metroTimer: null,
 };
 
 /* ---------- Getting around ---------- */
@@ -1190,14 +1197,14 @@ async function followVehicle() {
   } else {
     try {
       if (follow.tripIds.length === 0 && Date.now() - follow.askedAt >= MATCH_EVERY) {
-        const match = matchRide(next.ride, await trafiklab.tripUpdates());
+        const match = matchRide(next.ride, await trafiklab.tripUpdates({ maxAge: 60000 }));
         if (run !== state.vehicleRun) return;
         follow.askedAt = Date.now();
         follow.tripIds = match.tripIds;
         follow.known = match.known;
       }
       if (follow.tripIds.length) {
-        const found = findVehicle(await trafiklab.vehicles(), follow.tripIds);
+        const found = findVehicle(await trafiklab.vehicles({ maxAge: FEED_FRESH }), follow.tripIds);
         if (run !== state.vehicleRun) return;
         follow.found = found;
         follow.status = found ? 'found' : 'nopos';
@@ -1223,6 +1230,76 @@ function stopFollowingVehicle() {
   state.vehicleRun += 1; // an answer still on its way is dropped
 }
 
+/* ---------- Every metro train on the map ---------- */
+
+const metroWanted = () => settings.get('metroOnMap', true);
+const TRAIN_COLOUR = { green: lineColour('metro', '17'), red: lineColour('metro', '13'), blue: lineColour('metro', '10') };
+
+/**
+ * Draws every metro train that reports where it is, while a trip is open with its map.
+ * Which trips are metro trains is read from the feed every two minutes; a train's line is settled once
+ * (from its stations, else from a departure board at SL, at most three boards a round) and then kept.
+ * The positions are the same list the ride's own vehicle is found in, so they cost no extra calls.
+ */
+async function followMetro() {
+  clearTimeout(state.metroTimer);
+  state.metroTimer = null;
+  const run = ++state.metroRun;
+  if (!state.trip || state.screen !== 'trip' || document.hidden) return;
+  if (!metroWanted() || !getTrafiklabKey()) {
+    if (state.map) state.map.setTrains([]);
+    return;
+  }
+  let again = VEHICLE_EVERY;
+  if (!state.map) {
+    again = 2000; // the map is still on its way: nothing is fetched for a map that is not there
+  } else {
+    const metro = state.metro;
+    try {
+      if (Date.now() - metro.tripsAt >= METRO_TRIPS_EVERY) {
+        const running = metroTrips(await trafiklab.tripUpdates({ maxAge: 60000 }));
+        if (run !== state.metroRun) return;
+        metro.tripsAt = Date.now();
+        metro.trips = new Map(running.map((trip) => [trip.tripId, trip]));
+        for (const tripId of [...metro.lines.keys()]) if (!metro.trips.has(tripId)) metro.lines.delete(tripId);
+        const unsettled = running.filter((trip) => trip.candidates.length !== 1 && !metro.lines.has(trip.tripId));
+        for (const area of boardsToAsk(unsettled, Date.now())) {
+          try {
+            const board = await sl.metroBoard(METRO_AREAS[area].site);
+            if (run !== state.metroRun) return;
+            settleFromBoard(unsettled, area, board).forEach((line, tripId) => metro.lines.set(tripId, line));
+          } catch {
+            // A board that does not answer leaves its trains without a number until the next round.
+          }
+        }
+      }
+      const vehicles = await trafiklab.vehicles({ maxAge: FEED_FRESH });
+      if (run !== state.metroRun) return;
+      const own = state.vehicle ? state.vehicle.tripIds : [];
+      state.map.setTrains(trainsOnMap(vehicles, metro.trips, metro.lines, own, Date.now()).map((train) => ({
+        id: train.id,
+        lat: train.lat,
+        lon: train.lon,
+        text: train.line || 'T',
+        colour: TRAIN_COLOUR[train.group] || '#161616',
+        label: `Tunnelbana${train.line ? ` ${train.line}` : ''} mot ${train.towards}`,
+      })));
+    } catch (problem) {
+      if (run !== state.metroRun) return;
+      again = problem.limit || problem.badKey || problem.noKey ? null : 30000;
+      if (again === null) state.map.setTrains([]);
+    }
+  }
+  if (again !== null && state.screen === 'trip' && !document.hidden) state.metroTimer = setTimeout(followMetro, again);
+}
+
+function stopFollowingMetro() {
+  clearTimeout(state.metroTimer);
+  state.metroTimer = null;
+  state.metroRun += 1;
+  if (state.map) state.map.setTrains([]);
+}
+
 function enterTrip() {
   state.vehicle = null;
   state.vehicleShown = '';
@@ -1231,6 +1308,7 @@ function enterTrip() {
   watchPosition();
   keepTripFresh();
   followVehicle();
+  followMetro();
   clearInterval(state.heroTimer);
   state.heroTimer = setInterval(renderHero, 15000); // the number follows the clock; nothing is fetched for it
 }
@@ -1240,6 +1318,7 @@ function leaveTrip() {
   state.heroTimer = null;
   stopWatchingPosition();
   stopFollowingVehicle();
+  stopFollowingMetro();
   clearTimeout(state.tripTimer);
   state.tripTimer = null;
 }
@@ -1310,6 +1389,7 @@ function openSettings() {
   $('b-key-show').setAttribute('aria-pressed', 'false');
   $('b-key-remove').hidden = !getKey();
   keyError('');
+  $('i-metro').checked = metroWanted();
   backupStatus('');
   showBackupQuestion(null);
   showTrafiklabKey();
@@ -1368,7 +1448,10 @@ function saveTrafiklabKey() {
   }
   setTrafiklabKey(value);
   showTrafiklabKey();
-  if (state.screen === 'trip') followVehicle();
+  if (state.screen === 'trip') {
+    followVehicle();
+    followMetro();
+  }
 }
 
 /* ---------- Moving to another phone: everything in one file ---------- */
@@ -1529,6 +1612,10 @@ function startSettings() {
     showSettingsFacts();
   });
 
+  $('i-metro').addEventListener('change', () => {
+    settings.set('metroOnMap', $('i-metro').checked);
+    if (state.screen === 'trip') followMetro();
+  });
   $('i-backup-keys').addEventListener('change', () => { $('backup-keys-note').hidden = !$('i-backup-keys').checked; });
   $('b-backup-save').addEventListener('click', saveBackup);
   $('b-backup-open').addEventListener('click', () => $('i-backup-file').click());
@@ -1610,6 +1697,7 @@ function start() {
       watchPosition();
       refreshTrip();
       followVehicle();
+      followMetro();
     }
   });
 }

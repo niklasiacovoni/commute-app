@@ -19,6 +19,19 @@ export function stockholm(moment) {
   return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }
 
+/**
+ * The moment a Stockholm clock time stands for: "2026-12-20T23:46:24" (no zone written, as SL's departure
+ * boards give it) -> milliseconds. null when it is not a time.
+ */
+export function fromStockholm(text) {
+  const asIfUtc = Date.parse(`${text}Z`);
+  if (Number.isNaN(asIfUtc)) return null;
+  // What Stockholm's clock shows at that instant says how far ahead of UTC Stockholm is.
+  const shown = stockholm(asIfUtc);
+  const ahead = Date.parse(`${shown.date}T${shown.time}:00Z`) - Math.floor(asIfUtc / 60000) * 60000;
+  return asIfUtc - ahead;
+}
+
 /** "08:12" */
 export const clock = (moment) => stockholm(moment).time;
 

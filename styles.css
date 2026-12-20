@@ -765,6 +765,23 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
   z-index: 2;
 }
 
+/* Every other metro train: a small badge in its line's colour, under your own ride's marker. */
+.train {
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1.5px solid #ffffff;
+  border-radius: 4px;
+  color: #ffffff;
+  font: 600 11.5px/1 var(--sans);
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  z-index: 1;
+}
+
 .dot.change { width: 16px; height: 16px; margin: -8px 0 0 -8px; border-width: 4px; }
 .dot.end { width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 3px solid #ffffff; background: #161616; box-shadow: 0 0 0 1px #161616; }
 
