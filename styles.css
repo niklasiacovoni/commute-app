@@ -212,6 +212,19 @@ button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent
 .stop-modes { display: block; color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stop-far { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 
+.walk-link {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0 8px 2px 56px;
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.walk-link:active { text-decoration: underline; }
+
 .status {
   display: flex;
   flex-direction: column;

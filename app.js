@@ -1,4 +1,4 @@
-// Pendla. Step 2: the map, where you are, and the three nearest stops with what runs there.
+// Pendla. The map, where you are, the stops to walk to with what runs there, and the walk to the one you tap.
 
 import { distance, formatDistance } from './src/geo.js';
 import { describeModes, nearestStops } from './src/stops.js';
@@ -6,10 +6,12 @@ import { settings } from './src/store.js';
 import { sl } from './src/providers/sl.js';
 import { MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
 
-export const VERSION = '0.2';
+export const VERSION = '0.3';
 
 const NEAR_COUNT = 3;
 const MOVED_METRES = 20; // the list is worked out again once you have moved this far
+const WALK_AGAIN_METRES = 75; // a shown walking route is asked for again once you have moved this far
+const WALK_METRES_A_MINUTE = 75; // only used when SL has no route and the walk is estimated
 const STOCKHOLM = { lat: 59.3293, lon: 18.0686 };
 
 const $ = (id) => document.getElementById(id);
@@ -34,6 +36,8 @@ const state = {
   follow: true,
   map: null,
   watch: null,
+  walk: null, // { stopId, from, status: 'loading' | 'ok' | 'approx', metres, seconds, path }
+  walkToken: 0,
 };
 
 /* ---------- The list ---------- */
@@ -92,7 +96,9 @@ function renderNear() {
     content = () => status('Inga hållplatser hittades.');
   } else {
     const stale = state.stopsInfo && state.stopsInfo.stale;
-    signature = `${state.selected}|${stale}|${state.near.map((stop) => `${stop.id}:${formatDistance(stop.metres)}`).join(',')}`;
+    const walk = state.walk;
+    const walkShown = walk ? `${walk.status}:${walk.seconds ? formatMinutes(walk.seconds) : ''}:${walk.metres ? formatDistance(walk.metres) : ''}` : '';
+    signature = `${state.selected}|${stale}|${walkShown}|${state.near.map((stop) => `${stop.id}:${formatDistance(stop.metres)}`).join(',')}`;
     content = () => {
       const fragment = document.createDocumentFragment();
       state.near.forEach((stop, index) => {
@@ -102,11 +108,27 @@ function renderNear() {
         row.setAttribute('aria-pressed', String(stop.id === state.selected));
         const text = el('span', 'stop-text');
         text.append(el('span', 'stop-name', stop.name));
-        const modes = describeModes(stop.modes);
-        if (modes) text.append(el('span', 'stop-modes', modes));
-        row.append(badgeFor(stop), text, el('span', 'stop-far', formatDistance(stop.metres)));
+        const walking = stop.id === state.selected && walk && walk.stopId === stop.id ? walk : null;
+        // The picked stop tells how long the walk is; the others tell what runs there.
+        let line = describeModes(stop.modes);
+        let far = formatDistance(stop.metres);
+        if (walking && walking.status === 'loading') line = 'Räknar ut vägen…';
+        if (walking && walking.seconds) {
+          line = `${walking.status === 'approx' ? 'ca ' : ''}${formatMinutes(walking.seconds)} att gå`;
+          far = formatDistance(walking.metres);
+        }
+        if (line) text.append(el('span', 'stop-modes', line));
+        row.append(badgeFor(stop), text, el('span', 'stop-far', far));
         row.addEventListener('click', () => pickStop(stop.id));
         fragment.append(row);
+        if (stop.id === state.selected) {
+          // Turn-by-turn directions are Google Maps' job: a plain link, which costs nothing.
+          const link = el('a', 'walk-link', 'Vägbeskrivning i Google Maps');
+          link.href = `https://www.google.com/maps/dir/?api=1&destination=${stop.lat},${stop.lon}&travelmode=walking`;
+          link.target = '_blank';
+          link.rel = 'noopener';
+          fragment.append(link);
+        }
       });
       if (stale) {
         fragment.append(el('p', 'stale', `Listan är från ${formatDay(state.stopsInfo.fetchedAt)}. Den uppdateras när nätet är tillbaka.`));
@@ -131,7 +153,10 @@ function workOutNear() {
   if (state.nearAt && state.near.length && distance(lat, lon, state.nearAt.lat, state.nearAt.lon) < MOVED_METRES) return false;
   state.near = nearestStops(state.stops, lat, lon, NEAR_COUNT);
   state.nearAt = { lat, lon };
-  if (!state.near.some((stop) => stop.id === state.selected)) state.selected = null;
+  if (state.selected && !state.near.some((stop) => stop.id === state.selected)) {
+    state.selected = null;
+    clearWalk();
+  }
   return true;
 }
 
@@ -139,10 +164,65 @@ function pickStop(id) {
   state.selected = state.selected === id ? null : id;
   state.follow = false;
   $('b-locate').classList.remove('on');
+  clearWalk();
   renderNear();
   syncMap(false);
   const stop = state.near.find((candidate) => candidate.id === state.selected);
-  if (stop && state.map) state.map.panTo(stop.lat, stop.lon);
+  if (!stop) return;
+  if (state.map) state.map.panTo(stop.lat, stop.lon);
+  loadWalk();
+}
+
+/* ---------- The walk to a picked stop ---------- */
+
+const formatMinutes = (seconds) => `${Math.max(1, Math.round(seconds / 60))} min`;
+const themeColour = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function showWalk(fit) {
+  if (!state.map) return;
+  const path = state.walk && state.walk.path ? state.walk.path : null;
+  state.map.setRoute(path, themeColour('--accent'));
+  if (fit && path) state.map.show(path);
+}
+
+function clearWalk() {
+  state.walk = null;
+  state.walkToken += 1; // an answer still on its way is ignored when it arrives
+  if (state.map) state.map.setRoute(null);
+}
+
+async function loadWalk() {
+  const stop = state.near.find((candidate) => candidate.id === state.selected);
+  if (!stop || !state.position) return;
+  const from = { ...state.position };
+  const token = ++state.walkToken;
+  if (!state.walk || state.walk.stopId !== stop.id) {
+    state.walk = { stopId: stop.id, from, status: 'loading' };
+    renderNear();
+  }
+
+  let route = null;
+  try {
+    route = await sl.walk(from, stop);
+  } catch {}
+  if (token !== state.walkToken) return;
+
+  if (route) {
+    state.walk = { stopId: stop.id, from, status: 'ok', ...route };
+  } else {
+    // No route from SL (or no network): a straight line and a careful guess, marked "ca".
+    const metres = stop.metres * 1.3;
+    state.walk = {
+      stopId: stop.id,
+      from,
+      status: 'approx',
+      metres,
+      seconds: (metres / WALK_METRES_A_MINUTE) * 60,
+      path: [from, { lat: stop.lat, lon: stop.lon }],
+    };
+  }
+  renderNear();
+  showWalk(true);
 }
 
 /* ---------- Stops ---------- */
@@ -174,6 +254,8 @@ function onPosition(position) {
   renderNear();
   if (state.map) state.map.setUser(lat, lon);
   if (changed) syncMap(true);
+  const walk = state.walk;
+  if (walk && state.selected && distance(lat, lon, walk.from.lat, walk.from.lon) > WALK_AGAIN_METRES) loadWalk();
 }
 
 function onPositionProblem(error) {
@@ -257,6 +339,7 @@ async function startMap() {
       $('b-locate').classList.remove('on');
     });
     syncMap(true);
+    showWalk(false);
     showLoads();
   } catch {
     mapNote('Kartan kunde inte laddas.', 'Försök igen', () => location.reload());
@@ -397,6 +480,7 @@ function start() {
     $('b-locate').classList.add('on');
     if (state.selected) {
       state.selected = null;
+      clearWalk();
       renderNear();
       syncMap(false);
     }

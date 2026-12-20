@@ -91,14 +91,14 @@ export function markerClass(maps) {
 
 /**
  * Creates the map in `element`. Rejects if the script cannot be loaded.
- * Returns { setUser, setStops, show, panTo, onUserDrag }.
+ * Returns { setUser, setStops, setRoute, show, panTo, onUserDrag }.
  */
 export async function createMap(element, { lat, lon, zoom = 15 }) {
   const key = getKey();
   if (!key) throw new Error('Ingen nyckel');
 
   const maps = await loadGoogle(key);
-  const { Map } = await maps.importLibrary('maps');
+  const { Map, Polyline } = await maps.importLibrary('maps');
   await maps.importLibrary('core');
   const HtmlMarker = markerClass(maps);
 
@@ -114,6 +114,7 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
 
   let userMarker = null;
   let stopMarkers = [];
+  let routeLine = null;
   const dragListeners = new Set();
   map.addListener('dragstart', () => dragListeners.forEach((callback) => callback()));
 
@@ -143,6 +144,21 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
         const marker = new HtmlMarker(stop.lat, stop.lon, pin);
         marker.setMap(map);
         return marker;
+      });
+    },
+
+    /** Draws a route as a line, or removes it with null. path: [{ lat, lon }]. */
+    setRoute(path, colour) {
+      if (routeLine) routeLine.setMap(null);
+      routeLine = null;
+      if (!path || path.length < 2) return;
+      routeLine = new Polyline({
+        map,
+        path: path.map((step) => ({ lat: step.lat, lng: step.lon })),
+        strokeColor: colour,
+        strokeOpacity: 1,
+        strokeWeight: 5,
+        clickable: false,
       });
     },
 

@@ -52,3 +52,33 @@ export function stopsFromSl(sites, stopPoints) {
     };
   });
 }
+
+const WALK_CLASSES = [99, 100]; // SL's two kinds of footpath leg
+
+/**
+ * The walking-only way out of an SL Journey-planner answer, or null if there is none.
+ * Returns { metres, seconds, path: [{ lat, lon }] }.
+ */
+export function walkFromSl(answer) {
+  const journeys = (answer && answer.journeys) || [];
+  const onFoot = journeys.find((journey) => {
+    const legs = journey.legs || [];
+    return legs.length > 0 && legs.every((leg) => WALK_CLASSES.includes(leg.transportation?.product?.class));
+  });
+  if (!onFoot) return null;
+
+  const path = [];
+  let metres = 0;
+  let seconds = 0;
+  for (const leg of onFoot.legs) {
+    metres += Number(leg.distance) || 0;
+    seconds += Number(leg.duration) || 0;
+    for (const coord of leg.coords || []) {
+      if (!Array.isArray(coord) || typeof coord[0] !== 'number' || typeof coord[1] !== 'number') continue;
+      const last = path[path.length - 1];
+      if (!last || last.lat !== coord[0] || last.lon !== coord[1]) path.push({ lat: coord[0], lon: coord[1] });
+    }
+  }
+  if (path.length < 2 || seconds <= 0) return null;
+  return { metres, seconds, path };
+}

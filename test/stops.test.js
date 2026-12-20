@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { distance, formatDistance } from '../src/geo.js';
 import { describeModes, nearestStops, packStop, unpackStop } from '../src/stops.js';
-import { stopsFromSl } from '../src/providers/sl-data.js';
+import { stopsFromSl, walkFromSl } from '../src/providers/sl-data.js';
 
 test('distance: Odenplan to T-Centralen is about 1.5 km', () => {
   const metres = distance(59.3429, 18.0491, 59.3314, 18.0597);
@@ -148,4 +148,35 @@ test('nearestStops: a boat quay gets no place ahead of nearer stops', () => {
 
 test('nearestStops: fewer stops than asked for is fine', () => {
   assert.deepEqual(nearestStops([], 59.3, 18.0, 3), []);
+});
+
+const foot = (cls, duration, distance, coords) => ({ duration, distance, coords, transportation: { product: { class: cls, name: 'footpath' } } });
+const ride = (duration, coords) => ({ duration, coords, transportation: { product: { class: 2, name: 'Tunnelbana' } } });
+
+test('walkFromSl: picks the journey that is on foot all the way, not the one with a ride in it', () => {
+  const answer = {
+    journeys: [
+      { legs: [foot(100, 360, 402, [[59.3446, 18.0553], [59.3432, 18.0498]]), ride(60, [[59.343, 18.0487], [59.341, 18.0584]]), foot(100, 60, 98, [[59.3404, 18.0588], [59.3405, 18.0588]])] },
+      { legs: [foot(100, 549, 543, [[59.3446, 18.0553], [59.3446, 18.0553], [59.3442, 18.0556], [59.3405, 18.0588]])] },
+    ],
+  };
+  const walk = walkFromSl(answer);
+  assert.equal(walk.metres, 543);
+  assert.equal(walk.seconds, 549);
+  assert.deepEqual(walk.path, [{ lat: 59.3446, lon: 18.0553 }, { lat: 59.3442, lon: 18.0556 }, { lat: 59.3405, lon: 18.0588 }]);
+});
+
+test('walkFromSl: several footpath legs are joined into one walk', () => {
+  const walk = walkFromSl({ journeys: [{ legs: [foot(100, 120, 130, [[59.1, 18.1], [59.2, 18.2]]), foot(99, 60, undefined, [[59.2, 18.2], [59.3, 18.3]])] }] });
+  assert.equal(walk.metres, 130);
+  assert.equal(walk.seconds, 180);
+  assert.equal(walk.path.length, 3);
+});
+
+test('walkFromSl: no walking-only journey, or an empty answer, gives null', () => {
+  assert.equal(walkFromSl({ journeys: [{ legs: [foot(100, 60, 80, [[59.1, 18.1], [59.2, 18.2]]), ride(60, [])] }] }), null);
+  assert.equal(walkFromSl({ journeys: [] }), null);
+  assert.equal(walkFromSl({}), null);
+  assert.equal(walkFromSl(null), null);
+  assert.equal(walkFromSl({ journeys: [{ legs: [foot(100, 60, 80, [[59.1, 18.1]])] }] }), null);
 });
