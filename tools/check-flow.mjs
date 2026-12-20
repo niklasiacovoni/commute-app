@@ -25,6 +25,8 @@ try {
   await send('Browser.grantPermissions', { permissions: ['geolocation'] });
   await send('Emulation.setGeolocationOverride', { latitude: 59.3446, longitude: 18.0553, accuracy: 12 });
   await send('Page.navigate', { url }); await sleep(1800);
+  // This walk-through is about trips from the door (walking time counted in, SL's own changes).
+  await send('Runtime.evaluate', { expression: "localStorage.setItem('countWalking', 'true'); location.reload()" }); await sleep(1800);
   const report = {};
   await shot('1-start');
   report.start = await run(`return document.getElementById('s-start').innerText.replace(/\\n+/g, ' | ')`);

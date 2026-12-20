@@ -51,3 +51,12 @@ test('describeBackup: says what the file holds', () => {
   assert.equal(describeBackup({ saved: [saved[0]], latest: [slussen], keys: { google: 'x', trafiklab: '' } }), '1 sparad resa, 1 senaste plats och 1 nyckel');
   assert.equal(describeBackup({ saved: [], latest: [], keys: { google: '', trafiklab: '' } }), '0 sparade resor, 0 senaste platser och inga nycklar');
 });
+
+test('backup: a commute keeps its extra starts and that it is shown as a board', () => {
+  const board = { id: '9', name: 'Till jobbet', from: slussen, to: home, more: [{ ...slussen, key: 'sl:1', name: 'Lillängen' }, 'junk'], board: true };
+  const read = readBackup(JSON.stringify(makeBackup({ saved: [board, saved[0]], latest: [], withKeys: false, madeAt: 0, appVersion: '0.16' })));
+  assert.deepEqual(read.saved[0].more.map((place) => place.name), ['Lillängen']);
+  assert.equal(read.saved[0].board, true);
+  assert.equal('board' in read.saved[1], false);
+  assert.equal('more' in read.saved[1], false);
+});

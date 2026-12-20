@@ -32,7 +32,9 @@
         <button id="b-go" class="button primary grow" type="button"></button>
       </div>
     </div>
-    <section id="saved" class="sheet" aria-labelledby="saved-title">
+    <div class="sheet">
+    <div id="boards"></div>
+    <section id="saved" aria-labelledby="saved-title">
       <div class="sheet-head">
         <h2 id="saved-title">Sparade resor</h2>
         <button id="b-saved-edit" class="button small" type="button">Ändra</button>
@@ -40,6 +42,7 @@
       <div id="saved-list" class="saved-list"></div>
       <p id="saved-empty" class="hint" hidden>Inga sparade resor än. Sök en resa och tryck på Spara resan.</p>
     </section>
+    </div>
   </main>
 
   <!-- Typing a start or a destination. -->
@@ -102,11 +105,20 @@
         <button id="b-when-results" class="button small" type="button"></button>
         <button id="b-save" class="link" type="button" hidden></button>
       </div>
-      <div id="changes-pick" class="pick" hidden>
-        <span class="pick-label">Byten</span>
-        <div class="segments" role="group" aria-label="Vilka byten som visas">
-          <button type="button" data-changes="sl">SL:s förslag</button>
-          <button type="button" data-changes="all">Alla byten</button>
+      <div class="picks">
+        <div id="changes-pick" class="pick" hidden>
+          <span class="pick-label">Byten</span>
+          <div class="segments" role="group" aria-label="Vilka byten som visas">
+            <button type="button" data-changes="sl" aria-label="SL:s förslag">SL:s</button>
+            <button type="button" data-changes="all" aria-label="Alla byten">Alla</button>
+          </div>
+        </div>
+        <div id="walking-pick" class="pick">
+          <span class="pick-label">Gångtid</span>
+          <div class="segments" role="group" aria-label="Om gångtiden räknas med">
+            <button type="button" data-walking="off" aria-label="Utan gångtid">Utan</button>
+            <button type="button" data-walking="on" aria-label="Med gångtid">Med</button>
+          </div>
         </div>
       </div>
     </div>

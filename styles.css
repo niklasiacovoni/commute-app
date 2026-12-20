@@ -302,6 +302,36 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 
 .list-title { padding: 16px var(--pr) 8px var(--pl); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12.5px; font-weight: 400; }
 
+/* ---------- A board of departures on the start screen: every bus from your stops, the next to leave on top ---------- */
+
+.board-box + .board-box, .board-box + section { border-top: 1px solid var(--line-strong); }
+.board-sub { padding: 0 var(--pr) 12px var(--pl); color: var(--muted); font-size: 13.5px; }
+.board-box .col-head { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+
+.board-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 12px var(--pr) 13px var(--pl);
+  border-width: 0;
+  border-style: solid;
+  border-color: var(--line);
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--fade-fast);
+}
+
+.board-row + .board-row, .board-row + .more { border-top-width: 1px; }
+.board-row:active { background: var(--field); }
+.board-line { display: flex; align-items: center; gap: 10px; }
+.board-dep { flex: none; width: 68px; font: 500 26px/1 var(--head); letter-spacing: -0.03em; }
+.board-stop { flex: 1; min-width: 0; font-size: 15.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-in { flex: none; display: flex; align-items: center; gap: 6px; font: 12.5px/1.3 var(--mono); }
+.board-on { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font: 12px/1.4 var(--mono); }
+.board-on span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-on span:last-child { flex: none; }
+
 /* ---------- Saved commutes: a row each, with the minutes until you leave in big type ---------- */
 
 .saved-list { display: flex; flex-direction: column; }
@@ -378,6 +408,11 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 
 .edit-text input:focus { border-bottom-color: var(--accent); }
 .edit-route { color: var(--muted); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* More starts for a commute, and whether it is shown as a board. */
+.edit-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; }
+.start-chip { display: inline-flex; align-items: center; gap: 2px; min-height: 30px; padding: 0 2px 0 9px; border: 1px solid var(--outline); border-radius: var(--radius); font-size: 13.5px; }
+.start-chip button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; background: transparent; color: var(--muted); }
+.edit-text .check { min-height: 36px; margin-top: 2px; font-size: 14px; }
 
 /* ---------- Lists of places ---------- */
 
@@ -463,7 +498,8 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 
 /* ---------- Which changes are shown ---------- */
 
-.pick { display: flex; flex-direction: column; gap: 7px; }
+.picks { display: flex; align-items: flex-end; gap: 12px; }
+.pick { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
 .pick-label { color: var(--muted); font-size: 12.5px; }
 .pick .segments button { min-height: 38px; font-size: 14.5px; }
 
@@ -719,6 +755,10 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 /* What SL says about a ride. */
 .notice { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 10px 12px; border-radius: var(--radius-lg); background: var(--field); font-size: 14px; }
 .notice .icon { margin-top: 1px; color: var(--warn); }
+
+/* With walking time left out: where the stop is, said once on top of the trip. */
+.walk-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 12px var(--pr) 12px var(--pl); color: var(--muted); font-size: 14.5px; }
+.walk-note .link { min-height: 32px; }
 
 /* Between two rides. */
 .transfer { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 var(--pr) 0 var(--pl); background: var(--field); color: var(--muted); font-size: 14.5px; }

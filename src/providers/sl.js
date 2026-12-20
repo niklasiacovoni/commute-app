@@ -18,6 +18,9 @@ const PLANNER = 'https://journeyplanner.integration.sl.se/v2';
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 const CACHE_KEY = 'stops:sl';
 const CACHE_VERSION = 2;
+const SITES_KEY = 'sites:sl';
+const SITES_VERSION = 1;
+let sitesMemo = null;
 
 let memo = null;
 
@@ -41,6 +44,38 @@ const point = ({ lat, lon }) => `${lon.toFixed(5)}:${lat.toFixed(5)}:WGS84[dd.dd
 export const sl = {
   id: 'sl',
   name: 'SL',
+
+  /**
+   * Every stop with its position: [{ ref, name, lat, lon }]. `ref` is what a trip search takes as a start.
+   * One file of about 1.6 MB, fetched once a week at most and kept on the phone. Used to find the stops
+   * near you; an old list is better than none.
+   */
+  async sites() {
+    if (sitesMemo && Date.now() - sitesMemo.fetchedAt < WEEK) return sitesMemo.sites;
+    const unpack = (rows) => rows.map(([ref, name, lat, lon]) => ({ ref, name, lat, lon }));
+    const saved = await big.get(SITES_KEY);
+    const usable = saved && saved.version === SITES_VERSION && Array.isArray(saved.rows) && saved.rows.length > 0;
+    if (usable && Date.now() - saved.fetchedAt < WEEK) {
+      sitesMemo = { sites: unpack(saved.rows), fetchedAt: saved.fetchedAt };
+      return sitesMemo.sites;
+    }
+    try {
+      const rows = (await getJson(`${TRANSPORT}/sites?expand=true`))
+        .filter((site) => site.gid && site.name && typeof site.lat === 'number' && typeof site.lon === 'number')
+        .map((site) => [String(site.gid), site.name, Math.round(site.lat * 1e5) / 1e5, Math.round(site.lon * 1e5) / 1e5]);
+      if (rows.length === 0) throw new Error('SL skickade en tom lista');
+      const fetchedAt = Date.now();
+      await big.set(SITES_KEY, { version: SITES_VERSION, fetchedAt, rows });
+      sitesMemo = { sites: unpack(rows), fetchedAt };
+      return sitesMemo.sites;
+    } catch (error) {
+      if (usable) {
+        sitesMemo = { sites: unpack(saved.rows), fetchedAt: Date.now() - WEEK + 3600000 }; // try again in an hour
+        return sitesMemo.sites;
+      }
+      throw error;
+    }
+  },
 
   /** The metro trains leaving a station in the next half hour: [{ line, destination, time }]. `site` is SL's number for the station. */
   async metroBoard(site) {

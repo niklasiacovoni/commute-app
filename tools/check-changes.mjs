@@ -37,7 +37,7 @@ try {
   await shot('c1-sl');
   await run(`${wait} document.querySelector('[data-changes=all]').click(); await wait(600);`);
   report.loading = await run(`return document.getElementById('trips').innerText.slice(0, 60)`);
-  await run(`${wait} for (let i = 0; i < 40 && !document.querySelector('#trips .col-head'); i++) await wait(500);`);
+  await run(`${wait} for (let i = 0; i < 60 && !document.querySelector('#trips .trip .trip-changes'); i++) await wait(500);`);
   report.all = await run(`return { head: (document.querySelector('#trips .col-head') || {}).innerText, rows: ${rows} }`);
   await shot('c2-all');
   await run(`${wait} window.scrollTo(0, 500); await wait(200);`);

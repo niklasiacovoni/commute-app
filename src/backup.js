@@ -41,7 +41,12 @@ function cleanSaved(raw, index) {
   const from = cleanPlace(raw.from);
   const to = cleanPlace(raw.to);
   if (!from || !to) return null;
-  return { id: text(raw.id, 40) || `file-${index}`, name: text(raw.name, 40).trim() || `${from.name} → ${to.name}`, from, to };
+  const saved = { id: text(raw.id, 40) || `file-${index}`, name: text(raw.name, 40).trim() || `${from.name} → ${to.name}`, from, to };
+  // More starts than one, and whether it is shown as a board of departures on the start screen.
+  const more = (Array.isArray(raw.more) ? raw.more : []).map(cleanPlace).filter(Boolean).slice(0, 5);
+  if (more.length) saved.more = more;
+  if (raw.board === true) saved.board = true;
+  return saved;
 }
 
 /** What goes in the file. The keys are left out unless `withKeys` is true. */

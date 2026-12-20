@@ -19,8 +19,9 @@ import { describeBackup, makeBackup, readBackup } from './src/backup.js';
 import { boardsToAsk, metroTrips, settleFromBoard, trainsOnMap } from './src/metro.js';
 import { METRO_AREAS } from './src/metro-areas.js';
 import { allChanges, changeBoard, joinTrips, patternOf, takeOnward, waitMinutes } from './src/connections.js';
+import { WALK_LIMIT_MINUTES, joinStops, mergeFromStops, sensibleTrips, sitesNear, stopsFromTrips } from './src/nearby.js';
 
-export const VERSION = '0.15';
+export const VERSION = '0.16';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -32,6 +33,8 @@ const SAVED_WITH_NEXT = 4; // this many saved commutes show their next departure
 const VEHICLE_EVERY = 10000; // how often the vehicle's position is fetched while its trip is open
 const MATCH_EVERY = 90000; // how often the feed is asked which trip a ride is, until it is found
 const VEHICLE_FROM = 45 * 60000; // a ride further away than this is not looked for yet
+const BOARD_EVERY = 120000; // how often a board of departures on the start screen is fetched again
+const BOARD_ROWS = 6; // rows on a board before "Visa fler"
 const TIGHT_EVERY = 120000; // how often the trips with every change are put together again while the list is open
 const METRO_TRIPS_EVERY = 120000; // how often the feed is asked which metro trains are running
 const FEED_FRESH = 9500; // a list of positions this new is used again, so two followers cost one call
@@ -50,6 +53,15 @@ const iconEl = (name, size, label) => {
   return holder.firstChild;
 };
 
+// A cross, for taking something away (the icon set's "close" is a chevron).
+const crossEl = (size) => {
+  const holder = document.createElement('span');
+  holder.innerHTML = `<svg class="icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
+  return holder.firstChild;
+};
+// "Lillängen (på Värmdövägen)" is "Lillängen" where room is short.
+const shortStop = (name) => name.replace(/\s*\([^)]*\)\s*$/, '') || name;
+
 const state = {
   screen: 'start',
   from: HERE,
@@ -61,9 +73,16 @@ const state = {
   saved: settings.get('savedTrips', []), // [{ id, name, from, to }]
   savedNext: new Map(), // id -> { at, trip } or { at, problem }: the next departure shown on a saved card
   savedTimer: null,
+  boards: new Map(), // id -> { status, trips, at }: the departures of a saved commute shown as a board
+  boardsOpen: new Set(), // boards showing more rows
+  boardToken: 0,
+  boardTimer: null,
+  boardTick: null,
+  editingSaved: null, // the saved commute a start is being added to
   removed: null, // the saved commute taken away last, for Undo
   position: null, // { lat, lon, at }
   trips: [],
+  walking: settings.get('countWalking', false), // times from your door (true) or the ride's own (false)
   allChanges: settings.get('allChanges', false), // the list shows every change, also the ones SL finds too short
   tight: { key: '', status: 'idle', trips: [], at: 0 }, // the trips put together for that, see connections.js
   tightToken: 0,
@@ -108,7 +127,10 @@ function show(screen, animate = true) {
   }
   window.scrollTo(0, 0);
   if (screen === 'start') renderStart();
-  else stopSavedRefresh();
+  else {
+    stopSavedRefresh();
+    stopBoards();
+  }
   if (screen === 'saved') renderSavedEdit();
   if (screen === 'change') renderChange();
   if (screen === 'results') renderResultsHead();
@@ -221,6 +243,8 @@ function renderStart() {
   whenButton($('b-when-start'));
   renderSaved();
   loadSavedNext();
+  renderBoards();
+  loadBoards();
 }
 
 function renderResultsHead() {
@@ -234,6 +258,8 @@ function renderResultsHead() {
 // "Min plats" is saved as itself: a commute from here starts wherever you are when you open it.
 const asPlace = (place) => (place && place.kind === 'here' ? HERE : place);
 const storeSaved = () => settings.set('savedTrips', state.saved);
+const startsOf = (item) => [item.from, ...(item.more || [])];
+const routeOf = (item) => `${startsOf(item).map((place) => place.name).join(' / ')} → ${item.to.name}`;
 const savedNow = () => state.saved.find((item) => state.from && state.to && item.from.key === state.from.key && item.to.key === state.to.key);
 
 function renderSaveButton() {
@@ -262,9 +288,23 @@ function openSaved(item) {
   searchTrips();
 }
 
+const ridesOf = (trip) => trip.legs.filter((leg) => leg.kind === 'ride');
+
+// The times a trip is shown with. With walking time left out they are the rides' own: when the first one
+// leaves and when the last one is there.
+function timesOf(trip) {
+  const rides = ridesOf(trip);
+  if (state.walking || rides.length === 0) return { dep: trip.dep, depPlanned: trip.depPlanned, arr: trip.arr, arrPlanned: trip.arrPlanned, minutes: trip.minutes };
+  const first = rides[0];
+  const last = rides[rides.length - 1];
+  return { dep: first.dep, depPlanned: first.depPlanned, arr: last.arr, arrPlanned: last.arrPlanned, minutes: Math.max(1, Math.round((last.arr - first.dep) / 60000)) };
+}
+
 // The big number and what it counts: "Gå om" 4 "min", and on a saved commute when you are there.
+// With walking time left out it counts to the ride: "Går om".
 function countBox(trip, withArrival) {
-  const count = countdown(trip, Date.now());
+  const times = timesOf(trip);
+  const count = countdown(state.walking || trip.walkOnly ? trip : { legs: ridesOf(trip), dep: times.dep, arr: times.arr }, Date.now());
   const box = el('span', 'count');
   const label = el('span', 'count-label');
   if (trip.legs.some((leg) => leg.live)) label.append(el('i', 'live-dot'));
@@ -272,7 +312,7 @@ function countBox(trip, withArrival) {
   const number = el('span', count.unit ? 'count-number' : 'count-number plain', count.number);
   if (count.unit) number.append(el('small', '', count.unit));
   box.append(label, number);
-  if (withArrival) box.append(el('span', 'count-foot', `framme ${clock(trip.arr)}`));
+  if (withArrival) box.append(el('span', 'count-foot', `framme ${clock(times.arr)}`));
   return box;
 }
 
@@ -283,8 +323,7 @@ function savedCard(item, index) {
   card.dataset.id = item.id;
   const text = el('span', 'saved-text');
   text.append(el('span', 'saved-name', item.name));
-  const route = `${item.from.name} → ${item.to.name}`;
-  if (item.name !== route) text.append(el('span', 'saved-route', route));
+  if (item.name !== routeOf(item)) text.append(el('span', 'saved-route', routeOf(item)));
   card.append(text);
   if (index < SAVED_WITH_NEXT) {
     const next = state.savedNext.get(item.id);
@@ -301,10 +340,169 @@ function savedCard(item, index) {
   return card;
 }
 
+// A commute shown as a board of departures has its own section on top, not a row in the list.
 function renderSaved() {
+  const listed = state.saved.filter((item) => !item.board);
+  $('saved').hidden = listed.length === 0 && state.saved.length > 0;
   $('saved-empty').hidden = state.saved.length > 0;
   $('b-saved-edit').hidden = state.saved.length === 0;
-  $('saved-list').replaceChildren(...state.saved.map(savedCard));
+  $('saved-list').replaceChildren(...listed.map(savedCard));
+}
+
+/* ---------- A board of departures: every ride from a commute's starts, the next to leave on top ---------- */
+
+const ONWARD_WORD = { metro: 'tåg', train: 'tåg', tram: 'spårvagn', bus: 'buss', ship: 'båt', ferry: 'färja' };
+
+function stopBoards() {
+  clearTimeout(state.boardTimer);
+  clearInterval(state.boardTick);
+  state.boardTimer = null;
+  state.boardTick = null;
+  state.boardToken += 1;
+}
+
+// One departure: when it leaves, the line, the stop and how long until it goes; under it, for a trip with
+// a change, when it is at the change, the minutes of the next rides from there and the earliest arrival.
+function boardRow(item, trip) {
+  const rides = ridesOf(trip);
+  const ride = rides[0];
+  const row = el('button', 'board-row');
+  row.type = 'button';
+  const minutes = Math.round((ride.dep - Date.now()) / 60000);
+  const soon = el('span', 'board-in');
+  if (ride.live) soon.append(el('i', 'live-dot'));
+  soon.append(document.createTextNode(minutes < 1 ? 'nu' : minutes < 60 ? `om ${minutes} min` : clock(ride.dep)));
+  const line = el('span', 'board-line');
+  line.append(el('span', 'board-dep', clock(ride.dep)), modeSquare(ride.mode, describeModes([ride.mode])), lineBadge(ride), el('span', 'board-stop', shortStop(ride.from.name)), soon);
+  const on = el('span', 'board-on');
+  if (trip.tight) {
+    const onward = trip.tight.alternatives[0].slice(0, 3).map((piece) => `:${clock(rideIn(piece).dep).slice(3)}`).join(' ');
+    on.append(el('span', '', `${shortStop(ride.to.name)} ${clock(ride.arr)} · ${ONWARD_WORD[rides[1].mode] || 'vidare'} ${onward}`), el('span', '', `tidigast ${clock(rides[rides.length - 1].arr)}`));
+  } else {
+    on.append(el('span', '', `${rides[rides.length - 1].to.name} ${clock(rides[rides.length - 1].arr)}`), el('span', '', trip.changes ? `${trip.changes} byte${trip.changes > 1 ? 'n' : ''}` : ''));
+  }
+  row.append(line, on);
+  row.addEventListener('click', () => openBoardTrip(item, trip));
+  return row;
+}
+
+function boardSection(item) {
+  const box = el('section', 'board-box');
+  const head = el('div', 'sheet-head');
+  const edit = el('button', 'button small', 'Ändra');
+  edit.type = 'button';
+  edit.addEventListener('click', () => go('saved'));
+  head.append(el('h2', '', item.name !== routeOf(item) && item.name !== `${item.from.name} → ${item.to.name}` ? item.name : `Till ${item.to.name}`), edit);
+  box.append(head, el('p', 'board-sub', `Från ${startsOf(item).map((place) => shortStop(place.name)).join(' eller ')}.`));
+
+  const board = state.boards.get(item.id);
+  const upcoming = board ? board.trips.filter((trip) => ridesOf(trip)[0].dep > Date.now() - 30000) : [];
+  if (!board || (board.status === 'loading' && upcoming.length === 0)) box.append(statusBox('Hämtar avgångar…'));
+  else if (board.status === 'error' && upcoming.length === 0) box.append(statusBox('Avgångarna kunde inte hämtas.', 'Försök igen', () => { state.boards.delete(item.id); loadBoards(); }));
+  else if (upcoming.length === 0) box.append(statusBox('Inga avgångar just nu.'));
+  else {
+    const open = state.boardsOpen.has(item.id);
+    const colHead = el('div', 'col-head');
+    colHead.append(el('span', '', 'Går'), el('span', '', `Klockan är ${clock(Date.now())}`));
+    box.append(colHead, ...upcoming.slice(0, open ? BOARD_ROWS * 3 : BOARD_ROWS).map((trip) => boardRow(item, trip)));
+    if (upcoming.length > BOARD_ROWS) {
+      const more = el('button', 'more');
+      more.type = 'button';
+      more.append(document.createTextNode(open ? 'Visa färre' : 'Visa fler'), iconEl(open ? 'close' : 'open', 20));
+      more.addEventListener('click', () => {
+        if (open) state.boardsOpen.delete(item.id);
+        else state.boardsOpen.add(item.id);
+        renderBoards();
+      });
+      box.append(more);
+    }
+  }
+  return box;
+}
+
+function renderBoards() {
+  $('boards').replaceChildren(...state.saved.filter((item) => item.board).map(boardSection));
+}
+
+// Every ride from one start: SL's own trips say which way they go, then every ride along the ways with
+// the fewest changes is listed (see connections.js). From a stop, a trip that begins by walking to
+// another stop is not one of that stop's rides.
+async function ridesFromStart(start, to) {
+  const from = await resolveEnd(asPlace(start));
+  const when = { mode: 'now' };
+  const own = (await sl.trips({ from, to, when }).catch(() => [])).filter((trip) => !trip.walkOnly && (!from.ref || trip.legs[0].kind !== 'walk'));
+  if (own.length === 0) return [];
+  const fewest = Math.min(...own.map((trip) => trip.changes));
+  const origin = from.ref ? { ref: from.ref, name: start.name, lat: from.lat, lon: from.lon, metres: 0, walk: 0 } : null;
+  let found = [];
+  if (fewest === 0) {
+    // Direct rides: the next three, and the three after them.
+    const first = await directRides({ from, to, when: sl.whenAt('now', Date.now()) }).catch(() => []);
+    const later = first.length ? await directRides({ from, to, when: sl.whenAt('dep', Math.max(...first.map((trip) => trip.dep)) + 60000) }).catch(() => []) : [];
+    found = [...first, ...later];
+    if (found.length === 0) found = own.filter((trip) => trip.changes === 0);
+  } else {
+    const ways = new Map();
+    own.filter((trip) => trip.changes === fewest).forEach((trip) => {
+      const pattern = patternOf(trip);
+      if (pattern && !ways.has(pattern.key)) ways.set(pattern.key, pattern);
+    });
+    for (const pattern of [...ways.values()].slice(0, 2)) {
+      found.push(...await allChanges({ pattern, from: from.ref ? { ref: pattern.parts[0].from } : from, to, when, moment: Date.now(), direct: directRides, whenAt: sl.whenAt }));
+    }
+    if (found.length === 0) found = own;
+  }
+  return origin ? found.map((trip) => ({ ...trip, start: origin })) : found;
+}
+
+// Fair use: a board is fetched when the start screen opens and then every two minutes while it is in
+// front; the minutes on it are counted down from what is already there.
+async function loadBoards() {
+  clearTimeout(state.boardTimer);
+  state.boardTimer = null;
+  if (state.screen !== 'start' || document.hidden) return;
+  const items = state.saved.filter((item) => item.board);
+  if (items.length === 0) return;
+  if (!state.boardTick) state.boardTick = setInterval(renderBoards, 30000);
+  const token = ++state.boardToken;
+  for (const item of items) {
+    const had = state.boards.get(item.id);
+    if (had && Date.now() - had.at < BOARD_EVERY - 5000) continue;
+    if (!had) {
+      state.boards.set(item.id, { status: 'loading', trips: [], at: 0 });
+      renderBoards();
+    }
+    try {
+      const to = await resolveEnd(asPlace(item.to));
+      const all = [];
+      for (const start of startsOf(item)) {
+        all.push(...await ridesFromStart(start, to));
+        if (token !== state.boardToken) return;
+      }
+      const seen = new Set();
+      const trips = all.filter((trip) => !seen.has(trip.id) && seen.add(trip.id)).sort((a, b) => ridesOf(a)[0].dep - ridesOf(b)[0].dep);
+      state.boards.set(item.id, { status: 'ok', trips, at: Date.now() });
+    } catch {
+      if (token !== state.boardToken) return;
+      state.boards.set(item.id, { status: had && had.trips.length ? 'ok' : 'error', trips: had ? had.trips : [], at: Date.now() - BOARD_EVERY + 30000 });
+    }
+    if (state.screen === 'start') renderBoards();
+  }
+  if (state.screen === 'start' && !document.hidden) state.boardTimer = setTimeout(loadBoards, BOARD_EVERY);
+}
+
+// A row on a board opens that trip, from that stop, with the board's other trips at hand for the change screen.
+function openBoardTrip(item, trip) {
+  const start = startsOf(item).find((place) => trip.start && place.name === trip.start.name) || item.from;
+  state.from = asPlace(start);
+  state.to = asPlace(item.to);
+  state.when = { mode: 'now' };
+  state.trips = [];
+  state.tripsState = 'idle';
+  state.searchedFor = '';
+  const board = state.boards.get(item.id);
+  state.tight = { key: searchKey(), status: 'ok', trips: board ? board.trips.filter((other) => other.tight) : [], at: Date.now() };
+  openTrip(trip);
 }
 
 function stopSavedRefresh() {
@@ -316,7 +514,7 @@ function stopSavedRefresh() {
 async function loadSavedNext() {
   stopSavedRefresh();
   if (state.screen !== 'start' || document.hidden) return;
-  const shown = state.saved.slice(0, SAVED_WITH_NEXT);
+  const shown = state.saved.filter((item) => !item.board).slice(0, SAVED_WITH_NEXT);
   await Promise.all(shown.map(async (item) => {
     const had = state.savedNext.get(item.id);
     if (had && Date.now() - had.at < REFRESH_EVERY - 5000) return;
@@ -362,11 +560,46 @@ function renderSavedEdit() {
     input.maxLength = 40;
     input.setAttribute('aria-label', `Namn på resan ${item.name}`);
     input.addEventListener('change', () => {
-      item.name = input.value.trim() || `${item.from.name} → ${item.to.name}`;
+      item.name = input.value.trim() || routeOf(item);
       input.value = item.name;
       storeSaved();
     });
-    text.append(input, el('span', 'edit-route', `${item.from.name} → ${item.to.name}`));
+    text.append(input, el('span', 'edit-route', routeOf(item)));
+
+    // More starts ("from Nacka Forum or Lillängen"), and whether it is a board on the start screen.
+    const extra = el('div', 'edit-extra');
+    (item.more || []).forEach((place) => {
+      const chip = el('span', 'start-chip', place.name);
+      const drop = el('button');
+      drop.type = 'button';
+      drop.setAttribute('aria-label', `Ta bort starten ${place.name}`);
+      drop.append(crossEl(16));
+      drop.addEventListener('click', () => {
+        item.more = item.more.filter((other) => other !== place);
+        storeSaved();
+        state.boards.delete(item.id);
+        renderSavedEdit();
+      });
+      chip.append(drop);
+      extra.append(chip);
+    });
+    const add = el('button', 'button small', 'Lägg till en start');
+    add.type = 'button';
+    add.addEventListener('click', () => {
+      state.editingSaved = item.id;
+      openPlace('start');
+    });
+    extra.append(add);
+    const board = el('label', 'check');
+    const tick = document.createElement('input');
+    tick.type = 'checkbox';
+    tick.checked = item.board === true;
+    tick.addEventListener('change', () => {
+      item.board = tick.checked;
+      storeSaved();
+    });
+    board.append(tick, el('span', '', 'Visa alla avgångar på startsidan'));
+    text.append(extra, board);
 
     const remove = el('button', 'icon-button danger');
     remove.type = 'button';
@@ -449,7 +682,7 @@ function statusBox(text, actionLabel, action) {
 
 // Nothing typed yet: "Min plats" and the latest searches.
 function renderPlaceStart() {
-  const other = state.editing === 'from' ? state.to : state.from;
+  const other = state.editing === 'start' ? null : state.editing === 'from' ? state.to : state.from;
   const parts = [];
   if (!isHere(other)) parts.push(placeList([HERE]));
   const latest = state.latest.filter((place) => !samePlace(place, other));
@@ -485,7 +718,7 @@ function onPlaceTyped() {
 function openPlace(end) {
   state.editing = end;
   state.placeFrom = state.screen;
-  $('place-title').textContent = end === 'from' ? 'Från' : 'Till';
+  $('place-title').textContent = end === 'from' ? 'Från' : end === 'start' ? 'Start till' : 'Till';
   const input = $('i-place');
   input.value = '';
   renderPlaceStart();
@@ -496,6 +729,19 @@ function openPlace(end) {
 function pickPlace(place) {
   const { metres, quality, ...kept } = place;
   const chosen = isHere(place) ? HERE : kept;
+  if (state.editing === 'start') {
+    // One more start for a saved commute.
+    const item = state.saved.find((other) => other.id === state.editingSaved);
+    if (item && !startsOf(item).some((other) => samePlace(other, chosen))) {
+      item.more = [...(item.more || []), chosen];
+      storeSaved();
+      state.boards.delete(item.id);
+    }
+    clearTimeout(state.typeTimer);
+    state.typeToken += 1;
+    history.back();
+    return;
+  }
   const cameFromResults = state.placeFrom === 'results';
   if (state.editing === 'from') state.from = chosen;
   else state.to = chosen;
@@ -629,15 +875,23 @@ function tripRow(trip) {
 
   const times = el('span', 'trip-times');
   const clocks = el('span', 'trip-clock');
-  clocks.append(clockCell(trip.dep, trip.depPlanned), iconEl('forward', 20), clockCell(trip.arr, trip.arrPlanned));
-  times.append(clocks, el('span', 'trip-total', formatDuration(trip.minutes)));
+  const shownTimes = timesOf(trip);
+  clocks.append(clockCell(shownTimes.dep, shownTimes.depPlanned), iconEl('forward', 20), clockCell(shownTimes.arr, shownTimes.arrPlanned));
+  times.append(clocks, el('span', 'trip-total', formatDuration(shownTimes.minutes)));
   row.append(times);
 
   const firstRide = trip.legs.find((leg) => leg.kind === 'ride');
-  if (firstRide) row.append(el('span', 'trip-from', `${clock(firstRide.dep)} från ${firstRide.from.name}`));
+  if (firstRide && state.walking) row.append(el('span', 'trip-from', `${clock(firstRide.dep)} från ${firstRide.from.name}`));
+  else if (firstRide) {
+    // Walking time left out: the stop, and quietly how far it is.
+    const walk = trip.start ? trip.start.walk : trip.legs[0].kind === 'walk' ? walkMinutes(trip.legs[0]) : 0;
+    row.append(el('span', 'trip-from', walk ? `${firstRide.from.name} · ${walk} min gång dit` : `Från ${firstRide.from.name}`));
+  }
 
   // In a trip put together here the walk SL counts on at a change is not the wait: the lines under say both.
-  const shown = trip.tight ? trip.legs.filter((leg, index) => leg.kind === 'ride' || index === 0 || index === trip.legs.length - 1) : trip.legs;
+  // With walking time left out the walks at the ends are not parts of the trip either.
+  const edge = (index) => index === 0 || index === trip.legs.length - 1;
+  const shown = trip.legs.filter((leg, index) => leg.kind === 'ride' || (edge(index) ? state.walking : !trip.tight));
   row.append(legParts(shown));
   if (trip.tight) row.append(changeLines(trip));
   return row;
@@ -686,8 +940,12 @@ function renderTrips() {
     box.replaceChildren(statusBox(...messages[state.tripsState]));
     return;
   }
+  const head = el('div', 'col-head');
+  head.append(el('span', '', state.walking ? 'Tiderna är från dörr till mål' : 'Tiderna är bussens och tågets'), el('span', '', state.when.mode === 'arr' ? `Framme senast ${state.when.time}` : ''));
   if (!state.allChanges) {
-    box.replaceChildren(moreButton('earlier'), ...state.trips.map(tripRow), moreButton('later'));
+    // Asked for from several stops, earlier and later would have to be asked from each: left out for now.
+    const paging = !state.trips.some((trip) => trip.start);
+    box.replaceChildren(head, ...(paging ? [moreButton('earlier')] : []), ...state.trips.map(tripRow), ...(paging ? [moreButton('later')] : []));
     return;
   }
   // Every change: the list is put together here. Until it is ready SL's own trips stand in.
@@ -695,18 +953,52 @@ function renderTrips() {
   const top = [];
   if (!ready && state.tight.status === 'error') top.push(statusBox('Alla byten kunde inte hämtas. SL:s förslag visas så länge.', 'Försök igen', () => loadAllChanges()));
   else if (!ready) top.push(statusBox('Sätter ihop alla byten…'));
-  else {
-    const head = el('div', 'col-head');
-    head.append(el('span', '', state.when.mode === 'arr' ? 'Senaste avgång först' : 'Först framme först'), el('span', '', state.when.mode === 'arr' ? `Framme senast ${state.when.time}` : ''));
-    top.push(head);
-  }
-  box.replaceChildren(...top, ...tripsListed().map(tripRow));
+  box.replaceChildren(head, ...top, ...tripsListed().map(tripRow));
 }
 
 /* ---------- Every change, also the tight ones ---------- */
 
 const whenMoment = () => (state.when.mode === 'now' ? Date.now() : fromStockholm(`${state.when.date}T${state.when.time}:00`));
-const directRides = (question) => sl.trips({ ...question, direct: true });
+// Direct rides between two places. The same question within a minute and a half gets the same answer,
+// so two buses reaching a change in the same minute, or two stops sharing the way on, cost one question.
+const directAsked = new Map();
+function directRides(question) {
+  const end = (place) => place.ref || `${place.lat},${place.lon}`;
+  const key = `${end(question.from)}>${end(question.to)}@${question.when.mode}${question.when.date || ''}${question.when.time || ''}`;
+  const had = directAsked.get(key);
+  if (had && Date.now() - had.at < 90000) return had.answer;
+  if (directAsked.size > 400) directAsked.clear();
+  const answer = sl.trips({ ...question, direct: true });
+  directAsked.set(key, { at: Date.now(), answer });
+  answer.catch(() => directAsked.delete(key));
+  return answer;
+}
+
+// A trip whose walk to the first stop is longer than a quarter of an hour is not offered.
+const firstWalkOk = (trip) => trip.walkOnly || trip.legs[0].kind !== 'walk' || trip.legs[0].seconds <= WALK_LIMIT_MINUTES * 60 + 30;
+
+/**
+ * The trips for a search. With walking time left out and a start that is not a stop (your position, an
+ * address), the trips are asked for from every stop within a quarter of an hour's walk instead of letting
+ * SL pick one: every bus you could take, also one you would have to run for.
+ */
+async function tripsFrom(from, to, when) {
+  const own = sl.trips({ from, to, when }).then((trips) => tripsToShow(trips).filter(firstWalkOk));
+  if (!state.walking && !from.ref) {
+    // The stops SL itself would walk you to (with its real walking times), then the nearest others.
+    const [chosen, near] = await Promise.all([
+      own.then((trips) => stopsFromTrips(trips), () => []),
+      sl.sites().then((sites) => sitesNear(sites, from), () => []),
+    ]);
+    const stops = joinStops(chosen, near);
+    if (stops.length) {
+      const lists = await Promise.all(stops.map((stop) => sl.trips({ from: stop, to, when }).catch(() => [])));
+      const merged = sensibleTrips(mergeFromStops(stops, lists));
+      if (merged.length) return merged;
+    }
+  }
+  return own;
+}
 
 // What the list shows: SL's trips, or with every change the trips put together here plus SL's direct ones.
 function tripsListed() {
@@ -728,6 +1020,17 @@ function renderChangesPick() {
   document.querySelectorAll('[data-changes]').forEach((button) => {
     button.setAttribute('aria-pressed', String((button.dataset.changes === 'all') === state.allChanges));
   });
+  document.querySelectorAll('[data-walking]').forEach((button) => {
+    button.setAttribute('aria-pressed', String((button.dataset.walking === 'on') === state.walking));
+  });
+}
+
+// Walking time counted in or left out: the search is made again, since it is asked for differently.
+function pickWalking(mode) {
+  state.walking = mode === 'on';
+  settings.set('countWalking', state.walking);
+  state.tight = { key: '', status: 'idle', trips: [], at: 0 };
+  searchTrips();
 }
 
 function pickChanges(mode) {
@@ -748,11 +1051,14 @@ function pickChanges(mode) {
 async function loadAllChanges({ quiet = false } = {}) {
   const key = searchKey();
   const token = ++state.tightToken;
-  const patterns = new Map();
-  state.trips.forEach((trip) => {
+  // The ways SL's own trips take, the ones with the fewest changes first. Four ways at most: each costs
+  // a handful of questions.
+  const ways = new Map();
+  [...state.trips].sort((a, b) => a.changes - b.changes).forEach((trip) => {
     const pattern = patternOf(trip);
-    if (pattern && !patterns.has(pattern.key)) patterns.set(pattern.key, pattern);
+    if (pattern && !ways.has(pattern.key)) ways.set(pattern.key, { pattern, start: trip.start || null });
   });
+  const patterns = [...ways.values()].slice(0, 4);
   if (!quiet || state.tight.key !== key) {
     state.tight = { key, status: 'loading', trips: [], at: 0 };
     renderTrips();
@@ -760,9 +1066,12 @@ async function loadAllChanges({ quiet = false } = {}) {
   try {
     const [from, to] = await Promise.all([resolveEnd(state.from), resolveEnd(state.to)]);
     const found = [];
-    for (const pattern of patterns.values()) {
-      found.push(...await allChanges({ pattern, from, to, when: state.when, moment: whenMoment(), direct: directRides, whenAt: sl.whenAt }));
+    for (const { pattern, start } of patterns) {
+      // With walking time left out each way starts at its own first stop, not at your door.
+      const origin = state.walking ? from : { ref: pattern.parts[0].from };
+      const made = await allChanges({ pattern, from: origin, to, when: state.when, moment: whenMoment(), direct: directRides, whenAt: sl.whenAt });
       if (token !== state.tightToken) return;
+      found.push(...made.map((trip) => (start && !state.walking ? { ...trip, start } : trip)));
     }
     state.tight = { key, status: 'ok', trips: found, at: Date.now() };
   } catch {
@@ -798,7 +1107,7 @@ async function searchTrips({ quiet = false } = {}) {
   state.searchedFor = searchKey();
   try {
     const [from, to] = await Promise.all([resolveEnd(state.from), resolveEnd(state.to)]);
-    const trips = tripsToShow(await sl.trips({ from, to, when: state.when }));
+    const trips = await tripsFrom(from, to, state.when);
     if (token !== state.searchToken) return;
     state.trips = trips;
     state.tripsState = trips.length ? 'ok' : 'none';
@@ -864,7 +1173,8 @@ function stopRefreshing() {
 function keepRefreshing() {
   stopRefreshing();
   if (state.screen !== 'results' || document.hidden || state.when.mode !== 'now' || state.paged || state.tripsState !== 'ok') return;
-  state.refreshTimer = setTimeout(() => searchTrips({ quiet: true }), REFRESH_EVERY);
+  // Asked for from several stops a refresh is several questions: half as often.
+  state.refreshTimer = setTimeout(() => searchTrips({ quiet: true }), state.trips.some((trip) => trip.start) ? REFRESH_EVERY * 2 : REFRESH_EVERY);
 }
 
 /* ---------- One trip ---------- */
@@ -1062,7 +1372,7 @@ async function aimFor(trip, index, piece) {
     next = null;
   }
   if (!next) return false;
-  state.trip = next;
+  state.trip = trip.start ? { ...next, start: trip.start } : next;
   state.openStops = new Set();
   if (state.screen === 'trip') {
     renderTrip();
@@ -1085,13 +1395,15 @@ function renderChange() {
   $('change-head').textContent = `Tid vid ${change.stop}`;
 
   // Every trip along the same way, the open one too (it may aim for a ride the list does not).
-  const same = [...state.tight.trips.filter((other) => other.tight.key === trip.tight.key), trip];
+  // Trips from another start that reach this change and go on the same way belong here too.
+  const onwardWay = (one) => one.tight.pattern.parts.slice(index + 1).map((part) => `${part.from}>${part.to}`).join('|');
+  const same = [...state.tight.trips.filter((other) => other.tight.changes[index] && onwardWay(other) === onwardWay(trip)), trip];
   const mine = { arrive: rideIn(trip.tight.pieces[index]), leave: rideIn(trip.tight.pieces[index + 1]) };
   const rows = changeBoard(same, index).map((row) => {
     if (row.kind === 'arrive') {
       const line = el('div', 'board-arrive');
       const text = el('span', 'board-text');
-      text.append(el('b', '', `${VEHICLE_NOUN[row.ride.mode] || 'Fordonet'} är framme`), el('span', '', `Från ${row.ride.from.name} ${clock(row.ride.dep)}`));
+      text.append(el('b', '', `${VEHICLE_NOUN[row.ride.mode] || 'Fordonet'} är framme`), el('span', '', `Från ${shortStop(row.ride.from.name)} ${clock(row.ride.dep)}`));
       line.append(el('span', 'board-time', clock(row.at)), modeSquare(row.ride.mode, describeModes([row.ride.mode])), lineBadge(row.ride), text);
       return line;
     }
@@ -1135,7 +1447,8 @@ function renderTrip() {
   $('trip-route').textContent = `${state.from ? state.from.name : trip.legs[0].from.name} → ${state.to ? state.to.name : trip.legs[trip.legs.length - 1].to.name}`;
   renderHero();
   const changes = trip.changes === 0 ? 'inga byten' : trip.changes === 1 ? '1 byte' : `${trip.changes} byten`;
-  $('trip-summary').textContent = `${clock(trip.dep)} → ${clock(trip.arr)} · ${formatDuration(trip.minutes)} · ${changes}`;
+  const shownTimes = timesOf(trip);
+  $('trip-summary').textContent = `${clock(shownTimes.dep)} → ${clock(shownTimes.arr)} · ${formatDuration(shownTimes.minutes)} · ${changes}`;
 
   // Late, cancelled, or a change that cannot be made: said plainly on top, with a way to other trips.
   const trouble = tripTrouble(trip);
@@ -1167,7 +1480,20 @@ function renderTrip() {
     parts.push(leg.kind === 'walk' ? walkCard(leg, index, trip) : rideCard(leg, index));
     previous = leg;
   });
+  if (trip.start && trip.start.walk > 0 && !state.walking) parts.unshift(walkNote(trip.start));
   $('trip-legs').replaceChildren(...parts);
+}
+
+// With walking time left out: where the first stop is and about how far, with the way there one tap away.
+function walkNote(start) {
+  const box = el('div', 'walk-note');
+  box.append(modeSquare('walk', 'Gå'), el('span', '', `${start.name}: cirka ${start.walk} min gång`));
+  const link = el('a', 'link', 'Vägbeskrivning');
+  link.href = `https://www.google.com/maps/dir/?api=1&destination=${start.lat},${start.lon}&travelmode=walking`;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  box.append(link);
+  return box;
 }
 
 /* ---------- The trip on the map ---------- */
@@ -1318,8 +1644,10 @@ async function refreshTrip() {
     return;
   }
   try {
-    const [from, to] = await Promise.all([resolveEnd(state.from), resolveEnd(state.to)]);
-    const again = (await sl.trips({ from, to, when: sl.whenAt('dep', (trip.depPlanned || trip.dep) - 60000) })).find((other) => other.id === trip.id);
+    // A trip asked for from one of the stops near you is asked for from that stop again.
+    const [from, to] = await Promise.all([trip.start ? { ref: trip.start.ref } : resolveEnd(state.from), resolveEnd(state.to)]);
+    const found = (await sl.trips({ from, to, when: sl.whenAt('dep', (trip.depPlanned || trip.dep) - 60000) })).find((other) => other.id === trip.id);
+    const again = found && trip.start ? { ...found, start: trip.start } : found;
     if (again && state.trip === trip && state.screen === 'trip') {
       state.trip = again;
       state.trips = state.trips.map((other) => (other.id === again.id ? again : other));
@@ -1335,7 +1663,7 @@ async function refreshTrip() {
 // A trip put together here is refreshed ride by ride: each is asked for again and its live times taken.
 async function freshTightTrip(trip) {
   const { pattern, pieces, alternatives, deadline } = trip.tight;
-  const [from, to] = await Promise.all([resolveEnd(state.from), resolveEnd(state.to)]);
+  const [from, to] = await Promise.all([trip.start ? { ref: pattern.parts[0].from } : resolveEnd(state.from), resolveEnd(state.to)]);
   const last = pattern.parts.length - 1;
   const fresh = await Promise.all(pieces.map(async (piece, part) => {
     const ride = rideIn(piece);
@@ -1346,7 +1674,8 @@ async function freshTightTrip(trip) {
     }).catch(() => []);
     return found.find((other) => rideIn(other).depPlanned === ride.depPlanned && rideIn(other).line === ride.line) || piece;
   }));
-  return joinTrips(fresh, pattern, alternatives, deadline);
+  const again = joinTrips(fresh, pattern, alternatives, deadline);
+  return trip.start ? { ...again, start: trip.start } : again;
 }
 
 function keepTripFresh() {
@@ -1783,6 +2112,7 @@ function useBackup() {
   state.saved = found.saved;
   state.latest = found.latest;
   state.savedNext = new Map();
+  state.boards = new Map();
   state.removed = null;
   storeSaved();
   settings.set('latestPlaces', state.latest);
@@ -1934,6 +2264,9 @@ function start() {
   document.querySelectorAll('[data-changes]').forEach((button) => {
     button.addEventListener('click', () => pickChanges(button.dataset.changes));
   });
+  document.querySelectorAll('[data-walking]').forEach((button) => {
+    button.addEventListener('click', () => pickWalking(button.dataset.walking));
+  });
   $('b-saved-edit').addEventListener('click', () => go('saved'));
   $('b-saved-undo').addEventListener('click', undoRemove);
   $('b-locate').append(iconEl('here', 22));
@@ -1953,9 +2286,11 @@ function start() {
     if (document.hidden) {
       stopRefreshing();
       stopSavedRefresh();
+      stopBoards();
       leaveTrip();
     } else if (state.screen === 'start') {
       loadSavedNext();
+      loadBoards();
     } else if (state.screen === 'results' && state.tripsState === 'ok' && state.when.mode === 'now' && !state.paged) {
       searchTrips({ quiet: true });
     } else if (state.screen === 'trip') {

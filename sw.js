@@ -2,7 +2,7 @@
 // Network first: a new version shows the next time the app is opened with a connection.
 // Requests to other hosts (SL, Trafiklab, Google) are never touched.
 
-const CACHE = 'shell-v13';
+const CACHE = 'shell-v14';
 const SHELL = [
   './',
   'index.html',
@@ -26,6 +26,7 @@ const SHELL = [
   'src/metro.js',
   'src/metro-areas.js',
   'src/connections.js',
+  'src/nearby.js',
   'fonts/instrument-sans-latin-400-normal.woff2',
   'fonts/instrument-sans-latin-500-normal.woff2',
   'fonts/instrument-sans-latin-600-normal.woff2',
