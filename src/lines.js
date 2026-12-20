@@ -1,6 +1,7 @@
 // The colour of a line's badge. Colour is information here: people know the green, red and blue lines.
 // Every colour carries white text at 4.5:1 or better (checked in the tests), so some are a shade darker
-// than on SL's own signs.
+// than on SL's own signs. A line without a colour of its own (an ordinary bus) gets null: the badge is
+// then drawn dark on light, or light on dark, by the app's theme.
 
 const METRO = { blue: '#0a6fb8', red: '#c8102e', green: '#148541' };
 
@@ -8,7 +9,7 @@ const BY_MODE = {
   metro: '#3d3d3a',
   train: '#b5346e', // commuter trains
   tram: '#9a5b12',
-  bus: '#c8102e',
+  bus: null, // ordinary buses have no colour of their own
   ship: '#0b6a8f',
   ferry: '#0b6a8f',
 };
@@ -43,7 +44,7 @@ export function lineColour(mode, line, lineName = '') {
   }
   if (mode === 'bus') return name.includes('blåbuss') ? METRO.blue : BY_MODE.bus;
   if (mode === 'tram') return LOCAL_LINES[number] || BY_MODE.tram;
-  return BY_MODE[mode] || '#3d3d3a';
+  return mode in BY_MODE ? BY_MODE[mode] : '#3d3d3a';
 }
 
-export const ALL_LINE_COLOURS = [...new Set([...Object.values(METRO), ...Object.values(BY_MODE), ...Object.values(LOCAL_LINES), '#3d3d3a'])];
+export const ALL_LINE_COLOURS = [...new Set([...Object.values(METRO), ...Object.values(BY_MODE), ...Object.values(LOCAL_LINES), '#3d3d3a'])].filter(Boolean);

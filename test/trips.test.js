@@ -87,14 +87,14 @@ const metro = (line, depPlanned, dep, arrPlanned, arr, extra = {}) => ({
   },
   isRealtimeControlled: true,
   realtimeStatus: ['MONITORED'],
-  infos: [{ type: 'stopInfo', priority: 'high' }],
+  infos: [{ type: 'stopInfo', priority: 'high', infoLinks: [{ title: 'Bussar avgår från nya bussterminalen.' }] }],
   ...extra,
 });
 
 const ANSWER = {
   journeys: [
     // Later trip listed first, to see that the result is sorted.
-    { legs: [footpath(100, 'Sveavägen 118', 'Rådmansgatan', '07:13:00', '07:18:00', 300, 302), footpath(99, 'Rådmansgatan', 'Rådmansgatan', '07:18:00', '07:21:00', 180), metro('18', '07:19:00', '07:21:00', '07:25:00', '07:27:00', { infos: [{ type: 'lineInfo', priority: 'high' }] })] },
+    { legs: [footpath(100, 'Sveavägen 118', 'Rådmansgatan', '07:13:00', '07:18:00', 300, 302), footpath(99, 'Rådmansgatan', 'Rådmansgatan', '07:18:00', '07:21:00', 180), metro('18', '07:19:00', '07:21:00', '07:25:00', '07:27:00', { infos: [{ type: 'lineInfo', priority: 'high', infoLinks: [{ title: 'Glesare trafik.' }] }] })] },
     { legs: [footpath(100, 'Sveavägen 118', 'Rådmansgatan', '07:02:30', '07:07:30', 300, 302), footpath(99, 'Rådmansgatan', 'Rådmansgatan', '07:07:30', '07:10:30', 180), metro('19', '07:10:30', '07:10:30', '07:16:42', '07:15:54')] },
     { legs: [footpath(100, 'Sveavägen 118', 'Slussen', '07:06:00', '07:52:57', 2817, 3154)] },
     { legs: [] },
@@ -110,7 +110,8 @@ test('tripsFromSl: earliest first, the two walks to the platform become one, tim
   assert.equal(first.minutes, 13);
   assert.equal(first.changes, 0);
   assert.equal(first.walkOnly, false);
-  assert.equal(first.warning, false); // a notice about the stop is not a disruption
+  assert.equal(first.warning, true); // anything SL says about a ride puts the warning sign on it
+  assert.equal(first.legs[1].disrupted, false); // though a notice about the stop is not a disruption of the ride
   assert.equal(first.legs.length, 2);
   assert.deepEqual({ kind: first.legs[0].kind, seconds: first.legs[0].seconds, metres: first.legs[0].metres, to: first.legs[0].to.name }, { kind: 'walk', seconds: 480, metres: 302, to: 'Rådmansgatan' });
   const ride = first.legs[1];
@@ -181,7 +182,7 @@ test('lines: the metro lines have their colours, and white text reads on every b
   assert.equal(lineColour('metro', '13'), '#c8102e');
   assert.equal(lineColour('metro', '11', 'tunnelbanans blå linje 11'), '#0a6fb8');
   assert.equal(lineColour('bus', '4', 'blåbuss 4'), '#0a6fb8');
-  assert.equal(lineColour('bus', '422', 'buss 422'), '#c8102e');
+  assert.equal(lineColour('bus', '422', 'buss 422'), null); // an ordinary bus has no colour of its own
   assert.equal(lineColour('tram', '30'), '#b4540e');
   const luminance = (hex) => {
     const channel = (index) => {
@@ -253,4 +254,12 @@ test('tripsFromSl: a late trip keeps the id it had on time', () => {
   const late = tripsFromSl({ journeys: [{ legs: [metro('17', '07:10:00', '07:14:00', '07:16:00', '07:20:00')] }] })[0];
   assert.equal(onTime.id, late.id);
   assert.notEqual(onTime.dep, late.dep);
+});
+
+test('tripsFromSl: how full the ride is comes along, and a ride SL says nothing about has no warning', () => {
+  const quiet = metro('17', '07:10:00', '07:10:00', '07:16:00', '07:16:00', { infos: [] });
+  quiet.origin.properties = { occupancy: 'MANY_SEATS' };
+  const [trip] = tripsFromSl({ journeys: [{ legs: [quiet] }] });
+  assert.equal(trip.legs[0].crowding, 'MANY_SEATS');
+  assert.equal(trip.warning, false);
 });

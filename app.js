@@ -14,7 +14,7 @@ import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
 import { CALLS_A_DAY, callsToday, getTrafiklabKey, setTrafiklabKey, trafiklab } from './src/providers/trafiklab.js';
 import { findVehicle, matchRide, rideToFollow } from './src/vehicles.js';
 
-export const VERSION = '0.9';
+export const VERSION = '0.10';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -241,9 +241,7 @@ function savedNextLine(item) {
     trip.legs.filter((leg) => leg.kind === 'ride').forEach((leg) => {
       const mode = el('span', 'mode');
       mode.append(iconEl(leg.mode, 16, describeModes([leg.mode])));
-      const badge = el('span', 'badge', leg.line || '–');
-      badge.style.background = lineColour(leg.mode, leg.line, leg.lineName);
-      line.append(mode, badge);
+      line.append(mode, lineBadge(leg));
     });
     const minutes = Math.max(0, Math.round((trip.dep - Date.now()) / 60000));
     const verb = trip.legs[0].kind === 'walk' ? 'Gå' : 'Går';
@@ -541,6 +539,25 @@ function clockCell(live, planned) {
   return cell;
 }
 
+// A line's badge: its own colour when it has one, else dark on light (an ordinary bus).
+function lineBadge(leg) {
+  const badge = el('span', 'badge', leg.line || '–');
+  const colour = lineColour(leg.mode, leg.line, leg.lineName);
+  if (colour) badge.style.background = colour;
+  else badge.classList.add('plain');
+  return badge;
+}
+
+function modeSquare(name, label) {
+  const square = el('span', 'mode');
+  square.append(iconEl(name, 20, label));
+  return square;
+}
+
+const walkMinutes = (leg) => Math.max(1, Math.round(leg.seconds / 60));
+const walkLength = (leg) => (leg.metres > 0 ? formatDistance(leg.metres) : `${walkMinutes(leg)} min`);
+
+// Laid out as in the SL app: the times and the total, where the first ride leaves from, then each part.
 function tripRow(trip) {
   const row = el('button', 'trip');
   row.type = 'button';
@@ -548,35 +565,31 @@ function tripRow(trip) {
 
   const times = el('div', 'trip-times');
   const clocks = el('span', 'trip-clock');
-  clocks.append(clockCell(trip.dep, trip.depPlanned), iconEl('forward', 20), clockCell(trip.arr, trip.arrPlanned));
+  clocks.append(clockCell(trip.dep, trip.depPlanned), iconEl('forward', 22), clockCell(trip.arr, trip.arrPlanned));
   times.append(clocks, el('span', 'trip-total', formatDuration(trip.minutes)));
+  row.append(times);
+
+  const firstRide = trip.legs.find((leg) => leg.kind === 'ride');
+  if (firstRide) row.append(el('span', 'trip-from', `${clock(firstRide.dep)} från ${firstRide.from.name}`));
 
   const legs = el('div', 'trip-legs');
   trip.legs.forEach((leg, index) => {
     if (index > 0) legs.append(el('span', 'leg-dot'));
+    const part = el('span', 'leg-part');
     if (leg.kind === 'walk') {
-      const walk = el('span', 'leg-walk');
-      const minutes = Math.max(1, Math.round(leg.seconds / 60));
-      walk.append(iconEl('walk', 20, 'Gå'), document.createTextNode(trip.walkOnly ? `Gå hela vägen · ${formatDistance(leg.metres)}` : `${minutes} min`));
-      legs.append(walk);
+      part.append(modeSquare('walk', 'Gå'), el('span', 'walk-box', walkLength(leg)));
     } else {
-      const ride = el('span', 'leg-ride');
-      const mode = el('span', 'mode');
-      mode.append(iconEl(leg.mode, 20, describeModes([leg.mode])));
-      const badge = el('span', 'badge', leg.line || '–');
-      badge.style.background = lineColour(leg.mode, leg.line, leg.lineName);
-      ride.append(mode, badge);
-      legs.append(ride);
+      part.append(modeSquare(leg.mode, describeModes([leg.mode])), lineBadge(leg));
+      if (leg.cancelled) part.append(el('span', 'cancelled', 'Inställd'));
+      else if (leg.notices.length) {
+        const warning = el('span', 'warn');
+        warning.append(iconEl('warning', 26, 'Meddelande om resan'));
+        part.append(warning);
+      }
     }
+    legs.append(part);
   });
-  if (trip.cancelled) legs.append(el('span', 'cancelled', 'Inställd'));
-  else if (trip.warning) {
-    const warning = el('span', 'warn');
-    warning.append(iconEl('warning', 26, 'Störning på resan'));
-    legs.append(warning);
-  }
-
-  row.append(times, legs);
+  row.append(legs);
   return row;
 }
 
@@ -701,8 +714,9 @@ function keepRefreshing() {
 /* ---------- One trip ---------- */
 
 const PLATFORM_WORD = { metro: 'Spår', train: 'Spår', tram: 'Spår', bus: 'Läge', ship: 'Brygga', ferry: 'Brygga' };
+const RIDE_WORD = { metro: 'Tunnelbana', train: 'Pendeltåg', tram: 'Spårvagn', bus: 'Buss', ship: 'Båt', ferry: 'Färja' };
+const CROWDING = { EMPTY: 'Nästan tomt', MANY_SEATS: 'Gott om sittplatser', FEW_SEATS: 'Få sittplatser', STANDING_ONLY: 'Endast ståplats', CRUSHED: 'Mycket trångt', FULL: 'Fullt' };
 const themeColour = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const walkMinutes = (leg) => Math.max(1, Math.round(leg.seconds / 60));
 const hasSpot = (point) => Boolean(point) && typeof point.lat === 'number' && typeof point.lon === 'number';
 
 function openTrip(trip) {
@@ -713,73 +727,86 @@ function openTrip(trip) {
   go('trip');
 }
 
-function mark(kind, iconName) {
-  const node = el('span', `leg-mark ${kind}`);
-  node.append(iconEl(iconName, 18));
-  return node;
+// The left of a card: when it starts, how long it takes, when it ends.
+function timesColumn(leg, minutes) {
+  const column = el('div', 'lc-times');
+  const top = el('div', 'lc-top-time');
+  top.append(clockCell(leg.dep, leg.depPlanned), el('span', 'lc-dur', `${minutes} min`));
+  column.append(top, clockCell(leg.arr, leg.arrPlanned));
+  return column;
 }
 
-function callRow(live, planned, name, track) {
-  const row = el('div', 'call');
-  row.append(clockCell(live, planned), el('span', 'call-name', name));
-  if (track) row.append(el('span', 'call-track', track));
-  return row;
+// The line down a card: dotted for a walk, a solid bar in the line's colour for a ride.
+function lineColumn(kind, colour) {
+  const column = el('div', `lc-line ${kind}`);
+  if (colour) column.style.color = colour;
+  column.append(el('i', 'ring'), el('i', 'bar'), el('i', 'ring'));
+  return column;
 }
 
-function walkLeg(leg, index, trip) {
-  const row = el('div', 'leg');
-  const body = el('div', 'leg-body');
+function walkCard(leg, index, trip) {
   const last = index === trip.legs.length - 1;
-  const between = index > 0 && !last;
-  const goal = last ? state.to.name : leg.to.name;
-  const title = trip.walkOnly
-    ? `Gå ${walkMinutes(leg)} min till ${state.to.name}`
-    : between
-      ? `Byte: gå ${walkMinutes(leg)} min${leg.to.name && leg.to.name !== leg.from.name ? ` till ${leg.to.name}` : ''}`
-      : `Gå ${walkMinutes(leg)} min till ${goal}`;
-  const head = el('div', 'leg-head');
-  head.append(el('span', 'leg-title', title));
-  body.append(head);
-  if (leg.metres > 0) body.append(el('span', 'leg-sub', formatDistance(leg.metres)));
+  const card = el('div', 'card leg-card');
+  const body = el('div', 'lc-body');
+
+  const top = el('div', 'lc-top');
+  top.append(el('b', 'lc-stop', index === 0 && state.from ? state.from.name : leg.from.name), modeSquare('walk', 'Gå'));
+  body.append(top, el('span', 'lc-sub', `Gå ${walkLength(leg)}`));
+
   // Turn-by-turn directions are Google Maps' job: a plain link, which costs nothing.
-  // To a station the directions end at its entrance, not at the platform under the ground.
+  // To a station they end at its entrance, not at the platform under the ground.
   const target = !last && hasSpot(leg.door) ? leg.door : leg.to;
-  if (!between && hasSpot(target)) {
+  if (hasSpot(target)) {
     const link = el('a', 'link', 'Vägbeskrivning i Google Maps');
     link.href = `https://www.google.com/maps/dir/?api=1&destination=${target.lat},${target.lon}&travelmode=walking`;
     link.target = '_blank';
     link.rel = 'noopener';
     body.append(link);
   }
-  row.append(mark('walk', 'walk'), body);
-  return row;
+  body.append(el('b', 'lc-stop end', last && state.to ? state.to.name : leg.to.name));
+
+  card.append(timesColumn(leg, walkMinutes(leg)), lineColumn('walk'), body);
+  return card;
 }
 
-function rideLeg(leg, index) {
-  const row = el('div', 'leg');
-  const body = el('div', 'leg-body');
+function rideCard(leg, index) {
+  const card = el('div', 'card leg-card');
+  const body = el('div', 'lc-body');
+  const word = RIDE_WORD[leg.mode] || 'Linje';
 
-  const head = el('div', 'leg-head');
-  const badge = el('span', 'badge', leg.line || '–');
-  badge.style.background = lineColour(leg.mode, leg.line, leg.lineName);
-  head.append(badge, el('span', 'leg-title', leg.direction ? `mot ${leg.direction}` : describeModes([leg.mode])));
-  if (leg.cancelled) head.append(el('span', 'cancelled', 'Inställd'));
-  body.append(head);
+  const top = el('div', 'lc-top');
+  const icons = el('span', 'lc-icons');
+  icons.append(modeSquare(leg.mode, describeModes([leg.mode])), lineBadge(leg));
+  top.append(el('b', 'lc-stop', leg.from.name), icons);
+  body.append(top);
+
+  if (leg.cancelled) body.append(el('span', 'cancelled', 'Inställd'));
+  if (leg.platform) body.append(el('span', 'lc-sub', `${PLATFORM_WORD[leg.mode] || 'Läge'} ${leg.platform}`));
+  if (CROWDING[leg.crowding]) {
+    const chip = el('span', 'chip-quiet');
+    chip.append(iconEl('crowd', 18), document.createTextNode(CROWDING[leg.crowding]));
+    body.append(chip);
+  }
+  body.append(el('span', 'lc-sub', `${word} ${leg.line}${leg.direction ? ` mot ${leg.direction}` : ''}`));
 
   if (state.vehicle && state.vehicle.index === index) {
     const words = vehicleWords();
     if (words) body.append(el('p', state.vehicle.status === 'found' ? 'leg-live on' : 'leg-live', words));
   }
 
-  body.append(callRow(leg.dep, leg.depPlanned, leg.from.name, leg.platform ? `${PLATFORM_WORD[leg.mode] || 'Läge'} ${leg.platform}` : ''));
+  leg.notices.forEach((notice) => {
+    const box = el('div', 'notice');
+    box.append(iconEl('warning', 26, 'Meddelande'), el('p', '', notice.text));
+    body.append(box);
+  });
 
   const between = leg.stops.slice(1, -1);
-  const rideMinutes = Math.max(1, Math.round((leg.arr - leg.dep) / 60000));
   if (between.length) {
     const open = state.openStops.has(index);
-    const toggle = el('button', 'link', `${open ? 'Dölj' : 'Visa'} ${between.length} ${between.length === 1 ? 'hållplats' : 'hållplatser'} · ${rideMinutes} min`);
+    const toggle = el('button', 'link');
     toggle.type = 'button';
     toggle.setAttribute('aria-expanded', String(open));
+    toggle.append(document.createTextNode(`${open ? 'Dölj' : 'Visa'} ${between.length} ${between.length === 1 ? 'hållplats' : 'hållplatser'}`), iconEl(open ? 'close' : 'open', 22));
     toggle.addEventListener('click', () => {
       if (open) state.openStops.delete(index);
       else state.openStops.add(index);
@@ -795,38 +822,48 @@ function rideLeg(leg, index) {
       });
       body.append(list);
     }
-  } else {
-    body.append(el('span', 'leg-sub', `${rideMinutes} min utan stopp emellan`));
   }
 
-  body.append(callRow(leg.arr, leg.arrPlanned, leg.to.name, ''));
+  body.append(el('b', 'lc-stop end', leg.to.name));
 
-  // Only what disturbs this ride. A general notice about a stop (buses moved to another terminal) says
-  // nothing about a metro ride through it, and SL attaches it to every leg that passes.
-  leg.notices.filter((notice) => notice.disruption).forEach((notice) => {
-    const box = el('p', 'notice');
-    box.append(iconEl('warning', 18, 'Störning'), el('span', '', notice.text));
-    body.append(box);
-  });
+  const minutes = Math.max(1, Math.round((leg.arr - leg.dep) / 60000));
+  card.append(timesColumn(leg, minutes), lineColumn('ride', lineColour(leg.mode, leg.line, leg.lineName)), body);
+  return card;
+}
 
-  row.append(mark('ride', leg.mode), body);
+// Between two cards: how long you wait or walk, and what you change to.
+function transferRow(minutes, ride) {
+  const row = el('div', 'transfer');
+  row.append(el('span', 'transfer-time', minutes >= 1 ? `${minutes} min` : ''), iconEl('down', 20), el('span', '', `Byte till ${(RIDE_WORD[ride.mode] || 'nästa linje').toLowerCase()}`));
   return row;
 }
 
 function renderTrip() {
   const trip = state.trip;
   if (!trip) return;
-  $('trip-title').textContent = `${clock(trip.dep)} → ${clock(trip.arr)}`;
-  $('trip-sub').textContent = `${formatDuration(trip.minutes)} · ${state.from ? state.from.name : ''} → ${state.to ? state.to.name : ''}`;
 
-  const rows = trip.legs.map((leg, index) => (leg.kind === 'walk' ? walkLeg(leg, index, trip) : rideLeg(leg, index)));
-  const end = el('div', 'leg');
-  const endBody = el('div', 'leg-body');
-  const endHead = el('div', 'leg-head');
-  endHead.append(el('span', 'leg-title', `Framme ${clock(trip.arr)}`));
-  endBody.append(endHead, el('span', 'leg-sub', state.to ? [state.to.name, state.to.town].filter(Boolean).join(', ') : ''));
-  end.append(mark('end', 'flag'), endBody);
-  $('trip-legs').replaceChildren(...rows, end);
+  const duration = el('span', 'summary-item');
+  duration.append(iconEl('clock', 22), document.createTextNode(formatDuration(trip.minutes)));
+  const changes = el('span', 'summary-item');
+  changes.append(iconEl('transfer', 22), document.createTextNode(trip.changes === 0 ? 'Inga byten' : trip.changes === 1 ? '1 byte' : `${trip.changes} byten`));
+  $('trip-summary').replaceChildren(duration, changes);
+
+  // As in the SL app: a card for the walk at each end and for every ride, and between two cards a line
+  // saying how long the change takes. A walk between two rides is part of that change, not a card.
+  const parts = [];
+  let previous = null;
+  trip.legs.forEach((leg, index) => {
+    const edgeWalk = leg.kind === 'walk' && (index === 0 || index === trip.legs.length - 1);
+    if (leg.kind === 'walk' && !edgeWalk) return;
+    if (leg.kind === 'ride' && previous) {
+      const minutes = Math.round((leg.dep - previous.arr) / 60000);
+      // Straight from the walk onto the ride with no wait is not worth a line of its own.
+      if (previous.kind === 'ride' || minutes >= 1) parts.push(transferRow(minutes, leg));
+    }
+    parts.push(leg.kind === 'walk' ? walkCard(leg, index, trip) : rideCard(leg, index));
+    previous = leg;
+  });
+  $('trip-legs').replaceChildren(...parts);
 }
 
 /* ---------- The trip on the map ---------- */
@@ -848,7 +885,7 @@ function tripDrawing(trip) {
   const dots = [];
   trip.legs.forEach((leg) => {
     const walk = leg.kind === 'walk';
-    const colour = walk ? walkColour : lineColour(leg.mode, leg.line, leg.lineName);
+    const colour = walk ? walkColour : lineColour(leg.mode, leg.line, leg.lineName) || '#141414';
     // SL gives no line for some walks: a straight one between its ends is better than nothing.
     const path = leg.path.length > 1 ? leg.path : [leg.from, leg.to].filter(hasSpot);
     lines.push({ path, colour, walk });
@@ -1028,7 +1065,7 @@ function showVehicle() {
         ? {
             lat: follow.found.lat,
             lon: follow.found.lon,
-            colour: lineColour(ride.mode, ride.line, ride.lineName),
+            colour: lineColour(ride.mode, ride.line, ride.lineName) || '#141414',
             icon: icon(ride.mode, 16),
             line: ride.line,
             label: `${VEHICLE_NOUN[ride.mode] || 'Fordonet'}, linje ${ride.line}`,

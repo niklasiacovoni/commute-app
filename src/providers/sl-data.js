@@ -196,6 +196,8 @@ function legFromSl(leg) {
     live: leg.isRealtimeControlled === true,
     cancelled: status.some((word) => word.toUpperCase().includes('CANCEL')),
     shortTrain: properties.shortTrain === true,
+    // How full SL expects it to be when you board: 'MANY_SEATS', 'FEW_SEATS', 'STANDING_ONLY'… or ''.
+    crowding: originProperties.occupancy || '',
     tripId: properties.RealtimeTripId || properties.AVMSTripID || '',
     // A notice about the stop ("buses leave from the new terminal") is not a disruption of this trip.
     disrupted: (leg.infos || []).some((info) => info.type !== 'stopInfo'),
@@ -253,7 +255,8 @@ export function tripsFromSl(answer) {
       changes: Math.max(0, rides.length - 1),
       legs: kept,
       walkOnly: rides.length === 0,
-      warning: rides.some((leg) => leg.disrupted || leg.cancelled),
+      // The SL app puts its warning sign on a ride for anything SL says about it, notices about the stop too.
+      warning: rides.some((leg) => leg.notices.length > 0 || leg.cancelled),
       cancelled: rides.some((leg) => leg.cancelled),
     });
   }

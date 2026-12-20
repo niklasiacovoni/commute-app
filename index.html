@@ -100,20 +100,20 @@
   <main id="s-trip" class="screen" hidden>
     <header class="bar">
       <button class="back" type="button" data-back aria-label="Tillbaka"></button>
-      <div class="bar-text">
-        <h1 id="trip-title"></h1>
-        <p id="trip-sub" class="bar-sub"></p>
-      </div>
+      <h1>Resedetaljer</h1>
     </header>
-    <div class="card mapbox">
-      <div id="map" class="map" role="application" aria-label="Karta över resan"></div>
-      <div id="map-note" class="map-note" hidden>
-        <p id="map-note-text"></p>
-        <button id="map-note-action" class="button" type="button" hidden></button>
+    <div class="card tripmap">
+      <div class="mapbox">
+        <div id="map" class="map" role="application" aria-label="Karta över resan"></div>
+        <div id="map-note" class="map-note" hidden>
+          <p id="map-note-text"></p>
+          <button id="map-note-action" class="button" type="button" hidden></button>
+        </div>
+        <button id="b-locate" class="round locate" type="button" aria-label="Visa mig och resan på kartan" hidden></button>
       </div>
-      <button id="b-locate" class="round locate" type="button" aria-label="Visa mig och resan på kartan" hidden></button>
+      <div id="trip-summary" class="summary"></div>
     </div>
-    <div id="trip-legs" class="card legs" aria-live="polite"></div>
+    <div id="trip-legs" class="legs" aria-live="polite"></div>
   </main>
 
   <!-- Saved commutes: rename, move, remove. -->
