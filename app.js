@@ -14,7 +14,7 @@ import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
 import { CALLS_A_DAY, callsToday, getTrafiklabKey, setTrafiklabKey, trafiklab } from './src/providers/trafiklab.js';
 import { findVehicle, matchRide, rideToFollow } from './src/vehicles.js';
 
-export const VERSION = '0.8';
+export const VERSION = '0.9';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -22,6 +22,7 @@ const REFRESH_EVERY = 60000; // an open list of trips "now" is fetched again thi
 const LONGEST_WALK_SHOWN = 30; // minutes: a way on foot longer than this is not offered as a trip
 const POSITION_FRESH = 30000;
 const STOCKHOLM = { lat: 59.3293, lon: 18.0686 };
+const SAVED_WITH_NEXT = 4; // this many saved commutes show their next departure on the start screen
 const VEHICLE_EVERY = 10000; // how often the vehicle's position is fetched while its trip is open
 const MATCH_EVERY = 90000; // how often the feed is asked which trip a ride is, until it is found
 const VEHICLE_FROM = 45 * 60000; // a ride further away than this is not looked for yet
@@ -48,6 +49,10 @@ const state = {
   editing: 'to', // which end the search screen is filling in
   placeFrom: 'start', // the screen the search screen was opened from
   latest: settings.get('latestPlaces', []),
+  saved: settings.get('savedTrips', []), // [{ id, name, from, to }]
+  savedNext: new Map(), // id -> { at, trip } or { at, problem }: the next departure shown on a saved card
+  savedTimer: null,
+  removed: null, // the saved commute taken away last, for Undo
   position: null, // { lat, lon, at }
   trips: [],
   tripsState: 'idle', // 'idle' | 'loading' | 'ok' | 'none' | 'error' | 'nolocation' | 'same'
@@ -75,7 +80,7 @@ const state = {
 
 /* ---------- Getting around ---------- */
 
-const SCREENS = ['start', 'place', 'when', 'results', 'trip'];
+const SCREENS = ['start', 'place', 'when', 'results', 'trip', 'saved'];
 
 function show(screen, animate = true) {
   state.screen = screen;
@@ -86,6 +91,8 @@ function show(screen, animate = true) {
   }
   window.scrollTo(0, 0);
   if (screen === 'start') renderStart();
+  else stopSavedRefresh();
+  if (screen === 'saved') renderSavedEdit();
   if (screen === 'results') renderResultsHead();
   if (screen !== 'results') stopRefreshing();
   if (screen === 'trip') enterTrip();
@@ -178,11 +185,188 @@ function renderStart() {
   renderFt($('ft-start'));
   whenButton($('b-when-start'));
   $('b-go').hidden = !(state.from && state.to);
+  renderSaved();
+  loadSavedNext();
 }
 
 function renderResultsHead() {
   renderFt($('ft-results'));
   whenButton($('b-when-results'));
+  renderSaveButton();
+}
+
+/* ---------- Saved commutes ---------- */
+
+// "Min plats" is saved as itself: a commute from here starts wherever you are when you open it.
+const asPlace = (place) => (place && place.kind === 'here' ? HERE : place);
+const storeSaved = () => settings.set('savedTrips', state.saved);
+const savedNow = () => state.saved.find((item) => state.from && state.to && item.from.key === state.from.key && item.to.key === state.to.key);
+
+function renderSaveButton() {
+  const button = $('b-save');
+  button.hidden = !(state.from && state.to);
+  button.replaceChildren(document.createTextNode(savedNow() ? 'Sparad' : 'Spara resan'), iconEl('star', 20));
+  button.setAttribute('aria-label', savedNow() ? 'Resan är sparad. Visa sparade resor' : 'Spara resan');
+}
+
+function saveTrip() {
+  if (!state.from || !state.to) return;
+  if (savedNow()) {
+    go('saved');
+    return;
+  }
+  state.saved = [...state.saved, { id: String(Date.now()), name: `${state.from.name} → ${state.to.name}`, from: state.from, to: state.to }];
+  storeSaved();
+  renderSaveButton();
+}
+
+function openSaved(item) {
+  state.from = asPlace(item.from);
+  state.to = asPlace(item.to);
+  state.when = { mode: 'now' };
+  go('results');
+  searchTrips();
+}
+
+// The line on a saved card: what to take, when to leave, when you are there.
+function savedNextLine(item) {
+  const line = el('span', 'saved-next');
+  const next = state.savedNext.get(item.id);
+  if (!next) {
+    line.textContent = 'Hämtar nästa avgång…';
+  } else if (next.problem) {
+    line.textContent = next.problem === 'nolocation' ? 'Din plats behövs för den här resan.' : next.problem === 'none' ? 'Ingen resa just nu.' : 'Nästa avgång kunde inte hämtas.';
+  } else {
+    const trip = next.trip;
+    trip.legs.filter((leg) => leg.kind === 'ride').forEach((leg) => {
+      const mode = el('span', 'mode');
+      mode.append(iconEl(leg.mode, 16, describeModes([leg.mode])));
+      const badge = el('span', 'badge', leg.line || '–');
+      badge.style.background = lineColour(leg.mode, leg.line, leg.lineName);
+      line.append(mode, badge);
+    });
+    const minutes = Math.max(0, Math.round((trip.dep - Date.now()) / 60000));
+    const verb = trip.legs[0].kind === 'walk' ? 'Gå' : 'Går';
+    line.append(el('b', '', minutes === 0 ? `${verb} nu` : `${verb} om ${minutes} min`), document.createTextNode(`framme ${clock(trip.arr)}`));
+  }
+  return line;
+}
+
+function savedCard(item, index) {
+  const card = el('button', 'saved-card');
+  card.type = 'button';
+  card.dataset.id = item.id;
+  card.append(el('span', 'saved-name', item.name));
+  if (index < SAVED_WITH_NEXT) card.append(savedNextLine(item));
+  card.addEventListener('click', () => openSaved(item));
+  return card;
+}
+
+function renderSaved() {
+  $('saved').hidden = state.saved.length === 0;
+  $('saved-list').replaceChildren(...state.saved.map(savedCard));
+}
+
+function stopSavedRefresh() {
+  clearTimeout(state.savedTimer);
+  state.savedTimer = null;
+}
+
+// Fair use: one request a minute for each of the first few saved commutes, only while the start screen is in front.
+async function loadSavedNext() {
+  stopSavedRefresh();
+  if (state.screen !== 'start' || document.hidden) return;
+  const shown = state.saved.slice(0, SAVED_WITH_NEXT);
+  await Promise.all(shown.map(async (item) => {
+    const had = state.savedNext.get(item.id);
+    if (had && Date.now() - had.at < REFRESH_EVERY - 5000) return;
+    let next;
+    try {
+      const [from, to] = await Promise.all([resolveEnd(asPlace(item.from)), resolveEnd(asPlace(item.to))]);
+      const trips = await sl.trips({ from, to, when: { mode: 'now' } });
+      const trip = trips.find((candidate) => !candidate.walkOnly && !candidate.cancelled) || null;
+      next = trip ? { at: Date.now(), trip } : { at: Date.now(), problem: 'none' };
+    } catch (problem) {
+      next = { at: Date.now(), problem: problem.noLocation ? 'nolocation' : problem.noTrips ? 'none' : 'error' };
+    }
+    state.savedNext.set(item.id, next);
+  }));
+  if (state.screen !== 'start') return;
+  renderSaved();
+  if (shown.length) state.savedTimer = setTimeout(loadSavedNext, REFRESH_EVERY);
+}
+
+function renderSavedEdit() {
+  const rows = state.saved.map((item, index) => {
+    const row = el('div', 'edit-row');
+
+    const moves = el('div', 'edit-moves');
+    const up = el('button', 'icon-button');
+    up.type = 'button';
+    up.disabled = index === 0;
+    up.setAttribute('aria-label', `Flytta upp ${item.name}`);
+    up.append(iconEl('up', 20));
+    up.addEventListener('click', () => moveSaved(index, -1));
+    const down = el('button', 'icon-button');
+    down.type = 'button';
+    down.disabled = index === state.saved.length - 1;
+    down.setAttribute('aria-label', `Flytta ner ${item.name}`);
+    down.append(iconEl('down', 20));
+    down.addEventListener('click', () => moveSaved(index, 1));
+    moves.append(up, down);
+
+    const text = el('div', 'edit-text');
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = item.name;
+    input.maxLength = 40;
+    input.setAttribute('aria-label', `Namn på resan ${item.name}`);
+    input.addEventListener('change', () => {
+      item.name = input.value.trim() || `${item.from.name} → ${item.to.name}`;
+      input.value = item.name;
+      storeSaved();
+    });
+    text.append(input, el('span', 'edit-route', `${item.from.name} → ${item.to.name}`));
+
+    const remove = el('button', 'icon-button danger');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Ta bort ${item.name}`);
+    remove.append(iconEl('delete', 22));
+    remove.addEventListener('click', () => {
+      state.removed = { item, index };
+      state.saved = state.saved.filter((other) => other !== item);
+      storeSaved();
+      renderSavedEdit();
+    });
+
+    row.append(moves, text, remove);
+    return row;
+  });
+  $('saved-edit').replaceChildren(...rows);
+  $('saved-hint').textContent = state.saved.length
+    ? 'Skriv i fältet för att byta namn. Pilarna flyttar resan upp eller ner.'
+    : 'Inga sparade resor. Sök en resa och tryck på Spara resan.';
+  $('b-saved-undo').hidden = !state.removed;
+}
+
+function moveSaved(index, step) {
+  const to = index + step;
+  if (to < 0 || to >= state.saved.length) return;
+  const list = [...state.saved];
+  [list[index], list[to]] = [list[to], list[index]];
+  state.saved = list;
+  storeSaved();
+  renderSavedEdit();
+}
+
+function undoRemove() {
+  if (!state.removed) return;
+  const list = [...state.saved];
+  list.splice(Math.min(state.removed.index, list.length), 0, state.removed.item);
+  state.saved = list;
+  state.removed = null;
+  storeSaved();
+  renderSavedEdit();
 }
 
 /* ---------- Typing a place ---------- */
@@ -1193,6 +1377,9 @@ function start() {
   $('i-date').addEventListener('change', () => { whenDraft.date = $('i-date').value; });
   $('i-time').addEventListener('change', () => { whenDraft.time = $('i-time').value; });
   $('b-when-done').addEventListener('click', whenDone);
+  $('b-save').addEventListener('click', saveTrip);
+  $('b-saved-edit').addEventListener('click', () => go('saved'));
+  $('b-saved-undo').addEventListener('click', undoRemove);
   $('b-locate').append(iconEl('here', 22));
   $('b-locate').addEventListener('click', locate);
   if (!hasCompassEvents()) state.heading = 'unsupported';
@@ -1209,7 +1396,10 @@ function start() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       stopRefreshing();
+      stopSavedRefresh();
       leaveTrip();
+    } else if (state.screen === 'start') {
+      loadSavedNext();
     } else if (state.screen === 'results' && state.tripsState === 'ok' && state.when.mode === 'now' && !state.paged) {
       searchTrips({ quiet: true });
     } else if (state.screen === 'trip') {
