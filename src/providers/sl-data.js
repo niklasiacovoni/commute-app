@@ -185,8 +185,9 @@ function legFromSl(leg) {
     arrPlanned,
     arr: time(destination.arrivalTimeEstimated) || arrPlanned,
     seconds: Number(leg.duration) || 0,
-    from: { name: shortName(origin), ...(spot(origin.coord) || {}) },
-    to: { name: shortName(destination), ...(spot(destination.coord) || {}) },
+    // `area` is the stop area's id (9021…): what the planner takes to search from or to exactly this stop.
+    from: { name: shortName(origin), area: (origin.parent && origin.parent.id) || '', ...(spot(origin.coord) || {}) },
+    to: { name: shortName(destination), area: (destination.parent && destination.parent.id) || '', ...(spot(destination.coord) || {}) },
     path: pathFromSl(leg.coords),
   };
 

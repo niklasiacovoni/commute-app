@@ -102,6 +102,13 @@
         <button id="b-when-results" class="button small" type="button"></button>
         <button id="b-save" class="link" type="button" hidden></button>
       </div>
+      <div id="changes-pick" class="pick" hidden>
+        <span class="pick-label">Byten</span>
+        <div class="segments" role="group" aria-label="Vilka byten som visas">
+          <button type="button" data-changes="sl">SL:s förslag</button>
+          <button type="button" data-changes="all">Alla byten</button>
+        </div>
+      </div>
     </div>
     <div class="sheet">
       <div id="trips" class="trips" aria-live="polite"></div>
@@ -133,6 +140,21 @@
     </div>
     <div class="sheet">
       <div id="trip-legs" class="legs" aria-live="polite"></div>
+    </div>
+  </main>
+
+  <!-- One change by itself: everyone arriving and everyone leaving, in time order. -->
+  <main id="s-change" class="screen" hidden>
+    <div class="band">
+      <header class="bar">
+        <button class="back" type="button" data-back aria-label="Tillbaka"></button>
+        <h1 id="change-title">Byte</h1>
+      </header>
+      <p id="change-hint" class="hint"></p>
+    </div>
+    <div class="sheet">
+      <div class="col-head"><span id="change-head">Tid</span><span>Tid för bytet</span></div>
+      <div id="change-board" class="board"></div>
     </div>
   </main>
 

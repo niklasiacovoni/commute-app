@@ -58,8 +58,10 @@ export const sl = {
    * `when` is { mode: 'now' } or { mode: 'dep' | 'arr', date: '2026-12-21', time: '07:30' } in Stockholm time.
    * SL gives three trips a call, plus the way on foot when asked for it.
    * The time parameters (itd_…) are not in Trafiklab's description of the API but work (tried 2026-12-20).
+   * `direct`: only rides without a change (max_changes=0, tried 2026-12-21), and [] instead of an error when
+   * there are none. This is what the trips with every change are put together from, see connections.js.
    */
-  async trips({ from, to, when }) {
+  async trips({ from, to, when, direct = false }) {
     const end = (place) => (place.ref ? ['any', place.ref] : ['coord', point(place)]);
     const [originType, origin] = end(from);
     const [destinationType, destination] = end(to);
@@ -74,6 +76,7 @@ export const sl = {
       compute_monomodal_trip_pedestrian: 'true',
       language: 'sv',
     });
+    if (direct) query.set('max_changes', '0');
     if (when && when.mode !== 'now') {
       query.set('itd_date', when.date.replaceAll('-', ''));
       query.set('itd_time', when.time.replace(':', ''));
@@ -81,6 +84,7 @@ export const sl = {
     }
     const answer = await getJson(`${PLANNER}/trips?${query}`);
     const trips = tripsFromSl(answer);
+    if (direct) return trips.filter((trip) => !trip.walkOnly);
     if (trips.length === 0) {
       const problem = (answer.systemMessages || []).find((message) => message.type === 'error');
       if (problem) {

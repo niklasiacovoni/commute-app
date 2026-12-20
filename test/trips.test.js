@@ -226,7 +226,7 @@ test('tripsFromSl: a leg keeps its line on the map, its stops with times, and wh
   const leg = trip.legs[1];
   assert.equal(leg.path.length, 3); // the doubled point is dropped
   assert.deepEqual(leg.path[0], { lat: 59.3409, lon: 18.0579 });
-  assert.deepEqual(leg.from, { name: 'Rådmansgatan', lat: 59.3409, lon: 18.0579 });
+  assert.deepEqual(leg.from, { name: 'Rådmansgatan', area: '', lat: 59.3409, lon: 18.0579 });
   assert.deepEqual(leg.stops.map((stop) => `${stop.name} ${clock(stop.time)}`), ['Rådmansgatan 08:10', 'Hötorget 08:12', 'Slussen 08:15']);
   assert.equal(leg.stops[1].lat, 59.3353);
   assert.deepEqual(leg.notices, [

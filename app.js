@@ -6,7 +6,7 @@ import { describeModes } from './src/stops.js';
 import { settings } from './src/store.js';
 import { sl } from './src/providers/sl.js';
 import { HERE, isHere, rankPlaces, rememberPlace, samePlace } from './src/places.js';
-import { clock, formatDuration, sameMinute, stockholm, whenLabel } from './src/time.js';
+import { clock, formatDuration, fromStockholm, sameMinute, stockholm, whenLabel } from './src/time.js';
 import { lineColour } from './src/lines.js';
 import { icon } from './src/icons.js';
 import { MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
@@ -18,8 +18,9 @@ import { countdown } from './src/countdown.js';
 import { describeBackup, makeBackup, readBackup } from './src/backup.js';
 import { boardsToAsk, metroTrips, settleFromBoard, trainsOnMap } from './src/metro.js';
 import { METRO_AREAS } from './src/metro-areas.js';
+import { allChanges, changeBoard, joinTrips, patternOf, takeOnward, waitMinutes } from './src/connections.js';
 
-export const VERSION = '0.14';
+export const VERSION = '0.15';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -31,6 +32,7 @@ const SAVED_WITH_NEXT = 4; // this many saved commutes show their next departure
 const VEHICLE_EVERY = 10000; // how often the vehicle's position is fetched while its trip is open
 const MATCH_EVERY = 90000; // how often the feed is asked which trip a ride is, until it is found
 const VEHICLE_FROM = 45 * 60000; // a ride further away than this is not looked for yet
+const TIGHT_EVERY = 120000; // how often the trips with every change are put together again while the list is open
 const METRO_TRIPS_EVERY = 120000; // how often the feed is asked which metro trains are running
 const FEED_FRESH = 9500; // a list of positions this new is used again, so two followers cost one call
 const VEHICLE_IN_VIEW = 12000; // metres: a vehicle nearer the trip than this is brought into the map's view
@@ -62,6 +64,10 @@ const state = {
   removed: null, // the saved commute taken away last, for Undo
   position: null, // { lat, lon, at }
   trips: [],
+  allChanges: settings.get('allChanges', false), // the list shows every change, also the ones SL finds too short
+  tight: { key: '', status: 'idle', trips: [], at: 0 }, // the trips put together for that, see connections.js
+  tightToken: 0,
+  change: null, // { index }: which change of the open trip the change screen shows
   tripsState: 'idle', // 'idle' | 'loading' | 'ok' | 'none' | 'error' | 'nolocation' | 'same'
   searchToken: 0,
   paged: false, // earlier or later trips have been added, so the list is no longer just "now"
@@ -91,7 +97,7 @@ const state = {
 
 /* ---------- Getting around ---------- */
 
-const SCREENS = ['start', 'place', 'when', 'results', 'trip', 'saved'];
+const SCREENS = ['start', 'place', 'when', 'results', 'trip', 'change', 'saved'];
 
 function show(screen, animate = true) {
   state.screen = screen;
@@ -104,6 +110,7 @@ function show(screen, animate = true) {
   if (screen === 'start') renderStart();
   else stopSavedRefresh();
   if (screen === 'saved') renderSavedEdit();
+  if (screen === 'change') renderChange();
   if (screen === 'results') renderResultsHead();
   if (screen !== 'results') stopRefreshing();
   if (screen === 'trip') enterTrip();
@@ -124,6 +131,7 @@ function swapTo(screen) {
 window.addEventListener('popstate', (event) => {
   let screen = (event.state && event.state.screen) || 'start';
   if (!SCREENS.includes(screen) || (screen === 'trip' && !state.trip)) screen = 'start';
+  if (screen === 'change' && !(state.trip && state.trip.tight && state.change)) screen = state.trip ? 'trip' : 'start';
   show(screen, false);
   if (screen === 'results') ensureTrips();
 });
@@ -628,8 +636,29 @@ function tripRow(trip) {
   const firstRide = trip.legs.find((leg) => leg.kind === 'ride');
   if (firstRide) row.append(el('span', 'trip-from', `${clock(firstRide.dep)} från ${firstRide.from.name}`));
 
-  row.append(legParts(trip.legs));
+  // In a trip put together here the walk SL counts on at a change is not the wait: the lines under say both.
+  const shown = trip.tight ? trip.legs.filter((leg, index) => leg.kind === 'ride' || index === 0 || index === trip.legs.length - 1) : trip.legs;
+  row.append(legParts(shown));
+  if (trip.tight) row.append(changeLines(trip));
   return row;
+}
+
+const rideIn = (piece) => piece.legs.find((leg) => leg.kind === 'ride');
+
+// Under a trip put together here: how long each change is, what SL counts on, and what leaves after it.
+function changeLines(trip) {
+  const box = el('span', 'trip-changes');
+  const last = trip.tight.changes.length - 1;
+  trip.tight.changes.forEach((change, index) => {
+    const line = el('span', 'trip-change');
+    if (change.tight) line.append(iconEl('warning', 18, 'Snävt byte'));
+    line.append(el('b', '', `Byte ${change.wait} min vid ${change.stop}`));
+    if (change.slWalk !== null) line.append(el('span', 'quiet', `SL räknar med ${change.slWalk}`));
+    box.append(line);
+    const later = trip.tight.alternatives[index].slice(1, 3).map((piece) => (index === last ? `${clock(rideIn(piece).dep)} → ${clock(piece.arr)}` : clock(rideIn(piece).dep)));
+    if (later.length) box.append(el('span', 'trip-later', `Senare avgångar: ${later.join(' · ')}`));
+  });
+  return box;
 }
 
 function moreButton(direction) {
@@ -652,11 +681,96 @@ function renderTrips() {
     same: ['Start och mål är samma plats. Välj ett annat mål.', 'Välj mål', () => openPlace('to')],
     idle: ['Välj start och mål för att se resor.'],
   };
+  renderChangesPick();
   if (state.tripsState !== 'ok') {
     box.replaceChildren(statusBox(...messages[state.tripsState]));
     return;
   }
-  box.replaceChildren(moreButton('earlier'), ...state.trips.map(tripRow), moreButton('later'));
+  if (!state.allChanges) {
+    box.replaceChildren(moreButton('earlier'), ...state.trips.map(tripRow), moreButton('later'));
+    return;
+  }
+  // Every change: the list is put together here. Until it is ready SL's own trips stand in.
+  const ready = state.tight.status === 'ok' && state.tight.key === searchKey();
+  const top = [];
+  if (!ready && state.tight.status === 'error') top.push(statusBox('Alla byten kunde inte hämtas. SL:s förslag visas så länge.', 'Försök igen', () => loadAllChanges()));
+  else if (!ready) top.push(statusBox('Sätter ihop alla byten…'));
+  else {
+    const head = el('div', 'col-head');
+    head.append(el('span', '', state.when.mode === 'arr' ? 'Senaste avgång först' : 'Först framme först'), el('span', '', state.when.mode === 'arr' ? `Framme senast ${state.when.time}` : ''));
+    top.push(head);
+  }
+  box.replaceChildren(...top, ...tripsListed().map(tripRow));
+}
+
+/* ---------- Every change, also the tight ones ---------- */
+
+const whenMoment = () => (state.when.mode === 'now' ? Date.now() : fromStockholm(`${state.when.date}T${state.when.time}:00`));
+const directRides = (question) => sl.trips({ ...question, direct: true });
+
+// What the list shows: SL's trips, or with every change the trips put together here plus SL's direct ones.
+function tripsListed() {
+  if (!(state.allChanges && state.tight.status === 'ok' && state.tight.key === searchKey())) return state.trips;
+  const made = new Set(state.tight.trips.map((trip) => trip.tight.key));
+  // A trip of SL's with a change stays only when nothing could be put together along its way.
+  const kept = state.trips.filter((trip) => {
+    const pattern = patternOf(trip);
+    return !pattern || !made.has(pattern.key);
+  });
+  const all = [...kept, ...state.tight.trips];
+  return state.when.mode === 'arr' ? all.sort((a, b) => b.dep - a.dep || a.arr - b.arr) : all.sort((a, b) => a.arr - b.arr || a.dep - b.dep);
+}
+
+// The switch shows when it has something to offer: a trip with a change, or when it is already on.
+function renderChangesPick() {
+  const useful = state.tripsState === 'ok' && (state.allChanges || state.trips.some((trip) => trip.changes > 0));
+  $('changes-pick').hidden = !useful;
+  document.querySelectorAll('[data-changes]').forEach((button) => {
+    button.setAttribute('aria-pressed', String((button.dataset.changes === 'all') === state.allChanges));
+  });
+}
+
+function pickChanges(mode) {
+  state.allChanges = mode === 'all';
+  settings.set('allChanges', state.allChanges);
+  if (state.allChanges) loadAllChanges();
+  else {
+    state.tightToken += 1;
+    renderTrips();
+    keepRefreshing();
+  }
+}
+
+/**
+ * Puts together every trip along the ways SL's own trips take: a handful of questions to SL's planner
+ * for each way (see connections.js). Asked for when the switch is on, and again at most every two minutes.
+ */
+async function loadAllChanges({ quiet = false } = {}) {
+  const key = searchKey();
+  const token = ++state.tightToken;
+  const patterns = new Map();
+  state.trips.forEach((trip) => {
+    const pattern = patternOf(trip);
+    if (pattern && !patterns.has(pattern.key)) patterns.set(pattern.key, pattern);
+  });
+  if (!quiet || state.tight.key !== key) {
+    state.tight = { key, status: 'loading', trips: [], at: 0 };
+    renderTrips();
+  }
+  try {
+    const [from, to] = await Promise.all([resolveEnd(state.from), resolveEnd(state.to)]);
+    const found = [];
+    for (const pattern of patterns.values()) {
+      found.push(...await allChanges({ pattern, from, to, when: state.when, moment: whenMoment(), direct: directRides, whenAt: sl.whenAt }));
+      if (token !== state.tightToken) return;
+    }
+    state.tight = { key, status: 'ok', trips: found, at: Date.now() };
+  } catch {
+    if (token !== state.tightToken) return;
+    if (quiet && state.tight.status === 'ok') return; // a missed refresh keeps the list that is there
+    state.tight = { key, status: 'error', trips: [], at: 0 };
+  }
+  if (state.screen === 'results') renderTrips();
 }
 
 const tripsToShow = (trips) => trips.filter((trip) => !trip.walkOnly || trip.minutes <= LONGEST_WALK_SHOWN);
@@ -688,6 +802,9 @@ async function searchTrips({ quiet = false } = {}) {
     if (token !== state.searchToken) return;
     state.trips = trips;
     state.tripsState = trips.length ? 'ok' : 'none';
+    // With every change shown, the trips are put together again for a new search, and for the same one
+    // at most every two minutes (it takes several questions to SL).
+    if (state.allChanges && trips.length && (state.tight.key !== searchKey() || Date.now() - state.tight.at >= TIGHT_EVERY)) loadAllChanges({ quiet });
   } catch (problem) {
     if (token !== state.searchToken) return;
     if (quiet) {
@@ -880,6 +997,119 @@ function otherTrips() {
   history.back();
 }
 
+// A change in a trip put together here: how long it is, what SL counts on, and the ride you aim for.
+function changeBlock(trip, index, ride) {
+  const change = trip.tight.changes[index];
+  const box = el('div', 'transfer change');
+  const head = el('div', 'change-head');
+  head.append(el('span', 'transfer-time', `${change.wait} min`), iconEl('down', 18), el('b', '', `Byte till ${(RIDE_WORD[ride.mode] || 'nästa linje').toLowerCase()}`));
+  box.append(head);
+  if (change.slWalk !== null) {
+    const note = el('p', change.tight ? 'change-note tight' : 'change-note');
+    if (change.tight) note.append(iconEl('warning', 18, 'Snävt byte'));
+    note.append(el('span', '', `${change.tight ? 'Snävt byte. ' : ''}SL räknar med ${change.slWalk} min gång här.`));
+    box.append(note);
+  }
+
+  const options = trip.tight.alternatives[index];
+  const before = rideIn(trip.tight.pieces[index]);
+  const chosen = rideIn(trip.tight.pieces[index + 1]);
+  const lastChange = index === trip.tight.changes.length - 1;
+  if (options.length > 1) {
+    box.append(el('span', 'change-label', 'Avgången du siktar på'));
+    const list = el('div', 'change-options');
+    options.forEach((piece) => {
+      const onward = rideIn(piece);
+      const row = el('button', 'change-option');
+      row.type = 'button';
+      row.setAttribute('aria-pressed', String(onward.dep === chosen.dep && onward.line === chosen.line));
+      const to = el('span', 'change-to', lastChange ? `framme ${clock(piece.arr)}` : `${onward.to.name} ${clock(onward.arr)}`);
+      if (lastChange && trip.tight.deadline !== null && piece.arr > trip.tight.deadline + 59999) to.append(el('span', 'late', ' · för sent'));
+      row.append(el('i', 'radio'), el('span', 'change-time', clock(onward.dep)), lineBadge(onward), to, el('span', 'change-wait', `${waitMinutes(before.arr, onward.dep)} min`));
+      row.addEventListener('click', () => aimFor(trip, index, piece));
+      list.append(row);
+    });
+    box.append(list);
+  }
+  const whole = el('button', 'link', 'Visa hela bytet');
+  whole.type = 'button';
+  const arrow = iconEl('forward', 18);
+  arrow.classList.add('quiet');
+  whole.append(arrow);
+  whole.addEventListener('click', () => {
+    state.change = { index };
+    go('change');
+  });
+  box.append(whole);
+  return box;
+}
+
+// The direct rides of one part of a trip's way, leaving at or after a moment.
+function onwardAsker(pattern) {
+  return async (part, after) => {
+    const lastPart = part === pattern.parts.length - 1;
+    const to = lastPart ? await resolveEnd(state.to) : { ref: pattern.parts[part].to };
+    return directRides({ from: { ref: pattern.parts[part].from }, to, when: sl.whenAt('dep', after) });
+  };
+}
+
+// Another ride at a change: the open trip becomes the same trip with that ride, and what follows it.
+async function aimFor(trip, index, piece) {
+  let next = null;
+  try {
+    next = await takeOnward(trip, index, piece, onwardAsker(trip.tight.pattern));
+  } catch {
+    next = null;
+  }
+  if (!next) return false;
+  state.trip = next;
+  state.openStops = new Set();
+  if (state.screen === 'trip') {
+    renderTrip();
+    drawTripOnMap(true);
+    followVehicle();
+  }
+  return true;
+}
+
+/* ---------- The change by itself ---------- */
+
+function renderChange() {
+  const trip = state.trip;
+  const index = state.change ? state.change.index : 0;
+  if (!trip || !trip.tight || !trip.tight.changes[index]) return;
+  const change = trip.tight.changes[index];
+  const lastChange = index === trip.tight.changes.length - 1;
+  $('change-title').textContent = `Byte vid ${change.stop}`;
+  $('change-hint').textContent = 'De som kommer fram och de närmaste avgångarna efter var och en, i tidsordning. Tryck på avgången du vill ta.';
+  $('change-head').textContent = `Tid vid ${change.stop}`;
+
+  // Every trip along the same way, the open one too (it may aim for a ride the list does not).
+  const same = [...state.tight.trips.filter((other) => other.tight.key === trip.tight.key), trip];
+  const mine = { arrive: rideIn(trip.tight.pieces[index]), leave: rideIn(trip.tight.pieces[index + 1]) };
+  const rows = changeBoard(same, index).map((row) => {
+    if (row.kind === 'arrive') {
+      const line = el('div', 'board-arrive');
+      const text = el('span', 'board-text');
+      text.append(el('b', '', `${VEHICLE_NOUN[row.ride.mode] || 'Fordonet'} är framme`), el('span', '', `Från ${row.ride.from.name} ${clock(row.ride.dep)}`));
+      line.append(el('span', 'board-time', clock(row.at)), modeSquare(row.ride.mode, describeModes([row.ride.mode])), lineBadge(row.ride), text);
+      return line;
+    }
+    const button = el('button', 'board-leave');
+    button.type = 'button';
+    const from = rideIn(row.from.tight.pieces[index]);
+    button.setAttribute('aria-pressed', String(from.dep === mine.arrive.dep && from.line === mine.arrive.line && row.ride.dep === mine.leave.dep && row.ride.line === mine.leave.line));
+    const to = el('span', 'change-to', `${row.ride.to.name} ${clock(row.ride.arr)}`);
+    if (lastChange && trip.tight.deadline !== null && row.piece.arr > trip.tight.deadline + 59999) to.append(el('span', 'late', ' · för sent'));
+    button.append(el('span', 'board-time', clock(row.at)), modeSquare(row.ride.mode, describeModes([row.ride.mode])), lineBadge(row.ride), to, el('span', 'change-wait', `${row.wait} min`));
+    button.addEventListener('click', async () => {
+      if (await aimFor(row.from, index, row.piece)) history.back();
+    });
+    return button;
+  });
+  $('change-board').replaceChildren(...rows);
+}
+
 // Between two cards: how long you wait or walk, and what you change to.
 function transferRow(minutes, ride) {
   const row = el('div', 'transfer');
@@ -931,7 +1161,8 @@ function renderTrip() {
     if (leg.kind === 'ride' && previous) {
       const minutes = Math.round((leg.dep - previous.arr) / 60000);
       // Straight from the walk onto the ride with no wait is not worth a line of its own.
-      if (previous.kind === 'ride' || minutes >= 1) parts.push(transferRow(minutes, leg));
+      if (trip.tight) parts.push(changeBlock(trip, trip.legs.slice(0, index).filter((other) => other.kind === 'ride').length - 1, leg));
+      else if (previous.kind === 'ride' || minutes >= 1) parts.push(transferRow(minutes, leg));
     }
     parts.push(leg.kind === 'walk' ? walkCard(leg, index, trip) : rideCard(leg, index));
     previous = leg;
@@ -1072,6 +1303,20 @@ function stopWatchingPosition() {
 async function refreshTrip() {
   const trip = state.trip;
   if (!trip || state.screen !== 'trip' || document.hidden) return;
+  if (trip.tight) {
+    try {
+      const again = await freshTightTrip(trip);
+      if (again && state.trip === trip && state.screen === 'trip') {
+        state.trip = again;
+        renderTrip();
+        drawTripOnMap(false);
+      }
+    } catch {
+      // The trip stays as it was shown.
+    }
+    keepTripFresh();
+    return;
+  }
   try {
     const [from, to] = await Promise.all([resolveEnd(state.from), resolveEnd(state.to)]);
     const again = (await sl.trips({ from, to, when: sl.whenAt('dep', (trip.depPlanned || trip.dep) - 60000) })).find((other) => other.id === trip.id);
@@ -1085,6 +1330,23 @@ async function refreshTrip() {
     // The trip stays as it was shown.
   }
   keepTripFresh();
+}
+
+// A trip put together here is refreshed ride by ride: each is asked for again and its live times taken.
+async function freshTightTrip(trip) {
+  const { pattern, pieces, alternatives, deadline } = trip.tight;
+  const [from, to] = await Promise.all([resolveEnd(state.from), resolveEnd(state.to)]);
+  const last = pattern.parts.length - 1;
+  const fresh = await Promise.all(pieces.map(async (piece, part) => {
+    const ride = rideIn(piece);
+    const found = await directRides({
+      from: part === 0 ? from : { ref: pattern.parts[part].from },
+      to: part === last ? to : { ref: pattern.parts[part].to },
+      when: sl.whenAt('dep', (piece.depPlanned || piece.dep) - 60000),
+    }).catch(() => []);
+    return found.find((other) => rideIn(other).depPlanned === ride.depPlanned && rideIn(other).line === ride.line) || piece;
+  }));
+  return joinTrips(fresh, pattern, alternatives, deadline);
 }
 
 function keepTripFresh() {
@@ -1669,6 +1931,9 @@ function start() {
   $('i-time').addEventListener('change', () => { whenDraft.time = $('i-time').value; });
   $('b-when-done').addEventListener('click', whenDone);
   $('b-save').addEventListener('click', saveTrip);
+  document.querySelectorAll('[data-changes]').forEach((button) => {
+    button.addEventListener('click', () => pickChanges(button.dataset.changes));
+  });
   $('b-saved-edit').addEventListener('click', () => go('saved'));
   $('b-saved-undo').addEventListener('click', undoRemove);
   $('b-locate').append(iconEl('here', 22));
