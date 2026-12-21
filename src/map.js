@@ -37,6 +37,10 @@ const GLIDE_LONGEST = 15000;
 const GLIDE_FURTHEST = 1500; // metres: further than this is jumped
 /** How close the map comes when it follows the vehicle: street level. */
 export const FOLLOW_ZOOM = 16;
+/** Following a metro train the map stays further out, so the stations round it show: about 1.7 km across. */
+export const FOLLOW_METRO_ZOOM = 14;
+/** Station names show from this zoom in. */
+const STATION_NAMES_FROM = 13;
 
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -110,7 +114,7 @@ export function markerClass(maps) {
 
 /**
  * Creates the map in `element`. Rejects if the script cannot be loaded.
- * Returns { setUser, setHeading, drawTrip, setVehicle, followVehicle, setStops, setRoute, show, panTo, onUserDrag }.
+ * Returns { setUser, setHeading, drawTrip, setVehicle, followVehicle, setLine, setStops, setRoute, show, panTo, onUserDrag }.
  */
 export async function createMap(element, { lat, lon, zoom = 15 }) {
   const key = getKey();
@@ -143,11 +147,18 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
   let glide = null; // the vehicle on its way between two positions: { from, to, start, duration }
   let glideFrame = 0;
   let following = false; // the map keeps the vehicle in its middle
+  let lineTrack = null; // the whole line of the metro train you follow, and its stations
+  let stationMarkers = [];
   // `Map` is Google's map in here, so the plain kind is asked for by its full name.
   const dragListeners = new Set();
   map.addListener('dragstart', () => dragListeners.forEach((callback) => callback()));
   // The vehicle's shape is a symbol far out and its real size close in: drawn again when the zoom changes.
-  map.addListener('zoom_changed', () => { if (vehicleMarker) drawShape(); });
+  map.addListener('zoom_changed', () => {
+    if (vehicleMarker) drawShape();
+    showStationNames();
+  });
+  // Station names only when the map is close enough for them to fit.
+  const showStationNames = () => element.classList.toggle('station-names', map.getZoom() >= STATION_NAMES_FROM);
 
   // The vehicle's shape, at the map's zoom, turned the way it goes. Its number stays upright beside it.
   function drawShape() {
@@ -240,7 +251,7 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
         .map((line) => {
           const path = line.path.map((step) => ({ lat: step.lat, lng: step.lon }));
           if (!line.walk) {
-            return new Polyline({ map, path, strokeColor: line.colour, strokeOpacity: 1, strokeWeight: 5, clickable: false });
+            return new Polyline({ map, path, strokeColor: line.colour, strokeOpacity: 1, strokeWeight: 5, clickable: false, zIndex: 2 });
           }
           return new Polyline({
             map,
@@ -343,13 +354,48 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
       glideFrame = requestAnimationFrame(step);
     },
 
-    /** Keeps the vehicle in the middle of the map, close in, or stops doing so. */
-    followVehicle(on) {
+    /** Keeps the vehicle in the middle of the map at `zoom`, or stops doing so. */
+    followVehicle(on, zoom = FOLLOW_ZOOM) {
       following = on;
       if (!on || !vehicleMarker) return;
       const here = vehicleMarker.position;
       map.setCenter(here);
-      if (map.getZoom() < FOLLOW_ZOOM) map.setZoom(FOLLOW_ZOOM);
+      if (map.getZoom() !== zoom) map.setZoom(zoom);
+    },
+
+    /**
+     * Draws a whole metro line under the trip, with every station and its name, or removes it with null.
+     * branch: { path, stations: [{ name, lat, lon }] } (see metro-net.js).
+     */
+    setLine(branch, colour) {
+      if (lineTrack) lineTrack.setMap(null);
+      lineTrack = null;
+      stationMarkers.forEach((marker) => marker.setMap(null));
+      stationMarkers = [];
+      if (!branch) return;
+      lineTrack = new Polyline({
+        map,
+        path: branch.path.map((step) => ({ lat: step.lat, lng: step.lon })),
+        strokeColor: colour,
+        strokeOpacity: 1,
+        strokeWeight: 6,
+        clickable: false,
+        zIndex: 1,
+      });
+      stationMarkers = branch.stations.map((station) => {
+        const node = document.createElement('div');
+        node.className = 'station';
+        const dot = document.createElement('span');
+        dot.className = 'station-dot';
+        const name = document.createElement('span');
+        name.className = 'station-name';
+        name.textContent = station.name;
+        node.append(dot, name);
+        const marker = new HtmlMarker(station.lat, station.lon, node);
+        marker.setMap(map);
+        return marker;
+      });
+      showStationNames();
     },
 
     /** Draws a route as a line, or removes it with null. path: [{ lat, lon }]. */

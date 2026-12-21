@@ -29,19 +29,32 @@ function stubs() {
   const listeners = {};
   class FakeMap {
     constructor(element, options) { this.center = new LatLng(options.center); this.zoom = options.zoom; window.__map = this; }
-    setCenter(point) { this.center = point instanceof LatLng ? point : new LatLng(point); }
+    setCenter(point) { this.center = point instanceof LatLng ? point : new LatLng(point); window.__redraw && window.__redraw(); }
     panTo(point) { this.setCenter(point); }
     getZoom() { return this.zoom; }
-    setZoom(zoom) { this.zoom = zoom; (listeners.zoom_changed || []).forEach((callback) => callback()); }
+    setZoom(zoom) { this.zoom = zoom; (listeners.zoom_changed || []).forEach((callback) => callback()); window.__redraw && window.__redraw(); }
     fitBounds() { this.setZoom(13); }
     addListener(name, callback) { (listeners[name] ||= []).push(callback); }
   }
+  const overlays = new Set();
+  window.__redraw = () => overlays.forEach((overlay) => overlay.draw());
   window.__drag = () => (listeners.dragstart || []).forEach((callback) => callback());
   class OverlayView {
-    setMap(map) { const had = this.map; this.map = map; if (map && !had) { this.onAdd(); this.draw(); } if (!map && had) this.onRemove(); }
+    setMap(map) { const had = this.map; this.map = map; if (map && !had) { this.onAdd(); this.draw(); overlays.add(this); } if (!map && had) { this.onRemove(); overlays.delete(this); } }
     getPanes() { return { overlayMouseTarget: document.getElementById('map') }; }
     // Positions are kept on the element too, so the check can read them exactly.
-    getProjection() { return this.map ? { fromLatLngToDivPixel: (p) => { this.element.dataset.lat = p.lat(); this.element.dataset.lon = p.lng(); return { x: 195, y: 110 }; } } : null; }
+    // Google's projection (Web Mercator) round the map's centre, so pictures show things where they are.
+    getProjection() {
+      if (!this.map) return null;
+      const map = this.map;
+      const world = (lat, lon) => { const s = 256 * 2 ** map.zoom; const r = (lat * Math.PI) / 180; return { x: ((lon + 180) / 360) * s, y: (0.5 - Math.log((1 + Math.sin(r)) / (1 - Math.sin(r))) / (4 * Math.PI)) * s }; };
+      return { fromLatLngToDivPixel: (p) => {
+        this.element.dataset.lat = p.lat(); this.element.dataset.lon = p.lng();
+        const box = document.getElementById('map');
+        const a = world(p.lat(), p.lng()); const c = world(map.center.lat(), map.center.lng());
+        return { x: a.x - c.x + box.clientWidth / 2, y: a.y - c.y + box.clientHeight / 2 };
+      } };
+    }
   }
   const maps = {
     LatLng, OverlayView,
@@ -147,7 +160,7 @@ try {
   // Min plats (by Odenplan) → Slussen, the first trip.
   await run(`document.querySelectorAll('#ft-start .ft-row')[1].click(); const i = document.getElementById('i-place'); i.value = 'slussen'; i.dispatchEvent(new Event('input')); await new Promise(r => setTimeout(r, 1800)); document.querySelector('#place-list .place').click(); await new Promise(r => setTimeout(r, 4500));`);
   await run(`document.querySelector('#trips .trip').click();`);
-  const state = () => run(`const b = document.getElementById('b-follow'); const v = document.querySelector('#map .vehicle'); const m = window.__map; return { pill: b.hidden ? null : b.textContent, pressed: b.getAttribute('aria-pressed'), on: b.classList.contains('on'), locateOn: document.getElementById('b-locate').classList.contains('on'), bus: v ? { lat: +v.dataset.lat, lon: +v.dataset.lon } : null, shape: v ? { real: v.querySelector('.vehicle-body').dataset.real, width: +(v.querySelector('.vehicle-body svg')?.getAttribute('width') || 0), turn: v.querySelector('.vehicle-body').style.transform, tag: v.querySelector('.vehicle-tag').textContent, cars: v.querySelectorAll('.vehicle-body path').length } : null, centre: m ? { lat: m.center.lat(), lon: m.center.lng() } : null, zoom: m ? m.zoom : null, fed: window.__fed || null }`);
+  const state = () => run(`const b = document.getElementById('b-follow'); const v = document.querySelector('#map .vehicle'); const m = window.__map; return { pill: b.hidden ? null : b.textContent, pressed: b.getAttribute('aria-pressed'), on: b.classList.contains('on'), locateOn: document.getElementById('b-locate').classList.contains('on'), bus: v ? { lat: +v.dataset.lat, lon: +v.dataset.lon } : null, shape: v ? { real: v.querySelector('.vehicle-body').dataset.real, width: +(v.querySelector('.vehicle-body svg')?.getAttribute('width') || 0), turn: v.querySelector('.vehicle-body').style.transform, tag: v.querySelector('.vehicle-tag').textContent, cars: v.querySelectorAll('.vehicle-body path').length } : null, centre: m ? { lat: m.center.lat(), lon: m.center.lng() } : null, zoom: m ? m.zoom : null, fed: window.__fed || null, stations: document.querySelectorAll('#map .station').length, names: document.getElementById('map').classList.contains('station-names') && document.querySelector('#map .station-name') ? getComputedStyle(document.querySelector('#map .station-name')).display : 'none', metro: /Tunnelbana/.test(document.getElementById('trip-legs').innerText) }`);
 
   let seen = null;
   for (let i = 0; i < 24; i++) { await sleep(500); seen = await state(); if (seen.pill && seen.bus) break; }
@@ -163,10 +176,18 @@ try {
   seen = await state();
   check('tapped: "Följer …", pressed, black', /^Följer /.test(seen.pill || '') && seen.pressed === 'true' && seen.on, seen);
   check('tapped: the locate button is no longer on', !seen.locateOn, seen);
-  // At street level a metro train (140 m) is longer than its symbol, a bus (12 m) is not.
-  if (kind === 'tåget') check('close in, the train is drawn at its real length', seen.shape.real === 'true' && seen.shape.width > 90, seen.shape);
-  if (kind === 'bussen') check('close in, a bus is still its symbol', seen.shape.real === 'false', seen.shape);
-  check('tapped: the map is at street level on the vehicle', seen.zoom >= 16 && Math.abs(seen.centre.lat - seen.bus.lat) < 1e-6 && Math.abs(seen.centre.lon - seen.bus.lon) < 1e-6, seen);
+  // At street level a pendeltåg (107 m) is longer than its symbol, a bus (12 m) is not. A metro train is
+  // followed from further out (zoom 14), where it is a symbol, with its whole line and stations drawn.
+  if (seen.metro) {
+    for (let i = 0; i < 20 && !seen.stations; i++) { await sleep(500); seen = await state(); }
+    check('a metro train: followed from zoom 14, a symbol there', seen.zoom === 14 && seen.shape.real === 'false', seen);
+    check('a metro train: its whole line is drawn with its stations, names showing', seen.stations >= 10 && seen.names === 'block', { stations: seen.stations, names: seen.names });
+  } else {
+    if (kind === 'tåget') check('close in, the train is drawn at its real length', seen.shape.real === 'true' && seen.shape.width > 80, seen.shape);
+    if (kind === 'bussen') check('close in, a bus is still its symbol', seen.shape.real === 'false', seen.shape);
+    check('not a metro train: no line or stations drawn', seen.stations === 0, seen.stations);
+  }
+  check('tapped: the map is close in on the vehicle', seen.zoom >= (seen.metro ? 14 : 16) && Math.abs(seen.centre.lat - seen.bus.lat) < 1e-6 && Math.abs(seen.centre.lon - seen.bus.lon) < 1e-6, seen);
   await shot('2-follow-on');
 
   // Over the next 20 seconds the vehicle gets new positions. Sample it often.
@@ -185,6 +206,7 @@ try {
   await run(`window.__drag();`);
   seen = await state();
   check('dragging the map turns following off', /^Följ /.test(seen.pill || '') && seen.pressed === 'false' && !seen.on, seen);
+  if (seen.metro) check('moving the map keeps the line and stations', seen.stations >= 10, seen.stations);
   const parked = seen.centre.lat;
   await sleep(11000);
   seen = await state();
@@ -197,6 +219,7 @@ try {
   await sleep(200);
   seen = await state();
   check('the pill tapped again: off, and the locate button is on (the whole trip)', /^Följ /.test(seen.pill || '') && !seen.on && seen.locateOn, seen);
+  check('…and the line and stations are gone', seen.stations === 0, seen.stations);
 
   // Leaving the trip and opening it again: not following.
   await run(`document.getElementById('b-follow').click(); history.back(); await new Promise(r => setTimeout(r, 800)); document.querySelector('#trips .trip').click(); await new Promise(r => setTimeout(r, 2500));`);

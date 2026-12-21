@@ -12,6 +12,7 @@ import { big } from '../store.js';
 import { packStop, unpackStop } from '../stops.js';
 import { placesFromSl, stopsFromSl, tripsFromSl, walkFromSl } from './sl-data.js';
 import { stockholm } from '../time.js';
+import { branchFromSl, branchOf } from '../metro-net.js';
 
 const TRANSPORT = 'https://transport.integration.sl.se/v1';
 const PLANNER = 'https://journeyplanner.integration.sl.se/v2';
@@ -39,6 +40,18 @@ async function fetchStops() {
 }
 
 // SL writes a point as longitude:latitude.
+const MONTH = 30 * 24 * 60 * 60 * 1000;
+const LINE_VERSION = 1;
+
+// A stop's id in the planner, by its name: what a trip search takes as its start or end.
+async function stopRef(name) {
+  const query = new URLSearchParams({ name_sf: name, type_sf: 'any', any_obj_filter_sf: '2' });
+  const answer = await getJson(`${PLANNER}/stop-finder?${query}`);
+  const hit = (answer.locations || []).find((place) => place.type === 'stop');
+  if (!hit) throw new Error(`SL hittade inte ${name}`);
+  return hit.id;
+}
+
 const point = ({ lat, lon }) => `${lon.toFixed(5)}:${lat.toFixed(5)}:WGS84[dd.ddddd]`;
 
 export const sl = {
@@ -73,6 +86,42 @@ export const sl = {
         sitesMemo = { sites: unpack(saved.rows), fetchedAt: Date.now() - WEEK + 3600000 }; // try again in an hour
         return sitesMemo.sites;
       }
+      throw error;
+    }
+  },
+
+  /**
+   * A metro line end to end, its track and stations ({ line, path, stations }, see metro-net.js), or null for
+   * a line that is not the metro. Three questions to SL (two stops and one trip, tomorrow at noon so the line
+   * runs), kept on the phone for a month; an old copy is better than none.
+   */
+  async metroLine(line) {
+    const branch = branchOf(line);
+    if (!branch) return null;
+    const key = `metro-line:${branch.line}`;
+    const saved = await big.get(key);
+    const usable = saved && saved.version === LINE_VERSION && saved.branch;
+    if (usable && Date.now() - saved.fetchedAt < MONTH) return saved.branch;
+    try {
+      const [from, to] = await Promise.all([stopRef(branch.from), stopRef(branch.to)]);
+      const query = new URLSearchParams({
+        type_origin: 'any',
+        name_origin: from,
+        type_destination: 'any',
+        name_destination: to,
+        calc_number_of_trips: '3',
+        max_changes: '0',
+        itd_date: stockholm(Date.now() + 24 * 60 * 60 * 1000).date.replaceAll('-', ''),
+        itd_time: '1200',
+        itd_trip_date_time_dep_arr: 'dep',
+        language: 'sv',
+      });
+      const found = branchFromSl(await getJson(`${PLANNER}/trips?${query}`), branch.line);
+      if (!found) throw new Error(`SL gav ingen linje ${branch.line}`);
+      await big.set(key, { version: LINE_VERSION, fetchedAt: Date.now(), branch: found });
+      return found;
+    } catch (error) {
+      if (usable) return saved.branch;
       throw error;
     }
   },

@@ -899,6 +899,28 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
 }
 .vehicle-body svg { display: block; }
+/* The stations of the metro line you follow: a ring, and the name when the map is close enough. */
+.station { width: 0; height: 0; z-index: 1; }
+.station-dot {
+  position: absolute;
+  left: -6px; top: -6px;
+  width: 12px; height: 12px;
+  box-sizing: border-box;
+  border: 2.5px solid #151515;
+  border-radius: 50%;
+  background: #ffffff;
+}
+.station-name {
+  position: absolute;
+  left: 10px; top: -10px;
+  display: none;
+  color: #151515;
+  font: 700 12.5px/20px var(--sans);
+  white-space: nowrap;
+  text-shadow: 0 0 2px #ffffff, 0 0 2px #ffffff, 0 0 3px #ffffff, 0 0 4px #ffffff;
+}
+.station-names .station-name { display: block; }
+
 .vehicle-tag {
   position: absolute;
   left: 10px; top: -38px;

@@ -9,17 +9,18 @@ import { HERE, isHere, rankPlaces, rememberPlace, samePlace } from './src/places
 import { clock, formatDuration, fromStockholm, sameMinute, stockholm, whenLabel } from './src/time.js';
 import { lineColour } from './src/lines.js';
 import { icon } from './src/icons.js';
-import { MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
+import { FOLLOW_METRO_ZOOM, FOLLOW_ZOOM, MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
 import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
 import { CALLS_A_DAY, callsToday, getTrafiklabKey, setTrafiklabKey, trafiklab } from './src/providers/trafiklab.js';
 import { findVehicle, matchRide, newerPosition, rideToFollow } from './src/vehicles.js';
+import { branchOf } from './src/metro-net.js';
 import { tripTrouble } from './src/trouble.js';
 import { countdown } from './src/countdown.js';
 import { describeBackup, makeBackup, readBackup } from './src/backup.js';
 import { allChanges, changeBoard, joinTrips, patternOf, takeOnward, waitMinutes } from './src/connections.js';
 import { WALK_LIMIT_MINUTES, joinStops, mergeFromStops, sensibleTrips, sitesNear, stopsFromTrips } from './src/nearby.js';
 
-export const VERSION = '0.19';
+export const VERSION = '0.20';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -107,6 +108,9 @@ const state = {
   vehicleTimer: null,
   vehicleShown: '',
   followVehicle: false, // the map keeps the vehicle in its middle (the "Följ bussen" pill)
+  lineWanted: false, // the whole metro line is drawn: from "Följ tåget" until the locate button or leaving the trip
+  lineShown: null, // the metro line on the map now
+  lineRun: 0,
 };
 
 /* ---------- Getting around ---------- */
@@ -1185,6 +1189,7 @@ function openTrip(trip) {
   state.openStops = new Set();
   state.follow = true;
   state.followVehicle = false;
+  state.lineWanted = false;
   if (settings.get('headingWanted', false)) startHeading(); // straight from the tap, as an iPhone asks for
   go('trip');
 }
@@ -1739,6 +1744,7 @@ function showVehicle() {
     );
   }
   showFollowButton();
+  showRideLine();
   // The first time the vehicle is found the map zooms out to take it in, unless you have moved the map
   // yourself or it is too far away to be worth the lost detail.
   if (state.map && follow && follow.status === 'found' && !follow.fitted && state.follow) {
@@ -1839,12 +1845,39 @@ function showFollowButton() {
 
 function setFollowVehicle(on) {
   state.followVehicle = on;
+  const ride = state.vehicle && state.trip ? state.trip.legs[state.vehicle.index] : null;
+  const metro = Boolean(ride && ride.mode === 'metro');
   if (on) {
     state.follow = false;
     $('b-locate').classList.remove('on');
+    state.lineWanted = true;
   }
-  if (state.map) state.map.followVehicle(on);
+  if (state.map) state.map.followVehicle(on, metro ? FOLLOW_METRO_ZOOM : FOLLOW_ZOOM);
   showFollowButton();
+  showRideLine();
+}
+
+// Following a metro train, its whole line is drawn with every station and its name, the rest of the
+// network left out. Moving the map keeps it; the locate button or leaving the trip takes it away.
+function showRideLine() {
+  if (!state.map) return;
+  const ride = state.vehicle && state.trip ? state.trip.legs[state.vehicle.index] : null;
+  const wanted = state.lineWanted && ride && ride.mode === 'metro' && branchOf(ride.line) ? ride.line : null;
+  if (wanted === state.lineShown) return;
+  state.lineShown = wanted;
+  const run = ++state.lineRun;
+  if (!wanted) {
+    state.map.setLine(null);
+    return;
+  }
+  sl.metroLine(wanted)
+    .then((branch) => {
+      if (run !== state.lineRun || !state.map) return;
+      state.map.setLine(branch, lineColour('metro', wanted, ride.lineName) || '#161616');
+    })
+    .catch(() => {
+      if (run === state.lineRun) state.lineShown = null; // asked again with the next position
+    });
 }
 
 function stopFollowingVehicle() {
@@ -1871,6 +1904,8 @@ function leaveTrip() {
   stopWatchingPosition();
   stopFollowingVehicle();
   if (state.followVehicle) setFollowVehicle(false);
+  state.lineWanted = false;
+  showRideLine();
   clearTimeout(state.tripTimer);
   state.tripTimer = null;
 }
@@ -1908,6 +1943,8 @@ async function startHeading() {
 function locate() {
   startHeading();
   if (state.followVehicle) setFollowVehicle(false);
+  state.lineWanted = false;
+  showRideLine();
   state.follow = true;
   $('b-locate').classList.add('on');
   if (!state.map || !state.trip) return;
