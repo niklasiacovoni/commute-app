@@ -96,6 +96,7 @@ try {
 
   // A position far away (a gap in the feed) is jumped to, map and all.
   map.setVehicle(bus(59.3300, 18.1000, T0 + 6000));
+  await sleep(50); // the map catches up on the next frame
   check('a far position is jumped to', Math.abs(at().y - 59.33) < 1e-9 && Math.abs(lastMap.center.lat() - 59.33) < 1e-9, at().y);
 
   // Stop following: the map stays where it is when the bus moves on.

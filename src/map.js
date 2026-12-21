@@ -5,7 +5,8 @@
 
 import { settings } from './store.js';
 import { turnTowards } from './heading.js';
-import { bearingBetween, headingAlong, shapeSvg, vehicleShape } from './shapes.js';
+import { bearingBetween, carSvg, metresPerPixel, vehicleShape } from './shapes.js';
+import { locate, makeTrack, placeCars, pointAt } from './track.js';
 
 /** A Maps Demo Key allows 100 map loads a day; at the limit the map pauses until the next day. */
 export const MAP_LOADS_A_DAY = 100;
@@ -35,6 +36,10 @@ const GLIDE_USUAL = 10000; // ms, when the vehicle's own times are not known: ab
 const GLIDE_SHORTEST = 1000;
 const GLIDE_LONGEST = 15000;
 const GLIDE_FURTHEST = 1500; // metres: further than this is jumped
+const ON_TRACK = 80; // metres: a position nearer its line than this is on it
+const NEVER_BACK = 300; // metres: a position this little behind the last one is an old one, and ignored
+const TURN_TIME = 350; // ms: how quickly a vehicle off its line turns towards where it is going
+const FADE_TIME = 600; // ms: the map fading away behind a metro line, and back
 /** How close the map comes when it follows the vehicle: street level. */
 export const FOLLOW_ZOOM = 16;
 /** Following a metro train the map stays further out, so the stations round it show: about 1.7 km across. */
@@ -144,51 +149,187 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
   let tripLines = [];
   let tripDots = [];
   let vehicleMarker = null;
-  let glide = null; // the vehicle on its way between two positions: { from, to, start, duration }
-  let glideFrame = 0;
+  let motion = null; // the vehicle on its way between two positions, see setVehicle
+  let frame = 0;
+  let lastFrame = 0;
   let following = false; // the map keeps the vehicle in its middle
-  let lineTrack = null; // the whole line of the metro train you follow, and its stations
+  let veil = null; // the map faded away behind the whole line of the metro train you follow
   let stationMarkers = [];
   // `Map` is Google's map in here, so the plain kind is asked for by its full name.
   const dragListeners = new Set();
   map.addListener('dragstart', () => dragListeners.forEach((callback) => callback()));
   // The vehicle's shape is a symbol far out and its real size close in: drawn again when the zoom changes.
   map.addListener('zoom_changed', () => {
-    if (vehicleMarker) drawShape();
+    if (vehicleMarker) wake();
     showStationNames();
   });
+  map.addListener('bounds_changed', () => { if (veil) veil.keepUp(); });
   // Station names only when the map is close enough for them to fit.
   const showStationNames = () => element.classList.toggle('station-names', map.getZoom() >= STATION_NAMES_FROM);
 
-  // The vehicle's shape, at the map's zoom, turned the way it goes. Its number stays upright beside it.
-  function drawShape() {
-    const look = vehicleMarker.look;
-    const here = vehicleMarker.position;
-    const zoom = map.getZoom();
-    const key = `${look.mode}|${look.colour}|${zoom}`;
-    const body = vehicleMarker.element.firstChild;
-    if (body.dataset.key !== key) {
-      const shape = vehicleShape(look.mode, zoom, here.lat());
-      body.innerHTML = shapeSvg(shape, look.colour);
-      body.dataset.key = key;
-      body.dataset.real = String(shape.real);
-      const svg = body.firstChild;
-      body.style.left = `${-svg.getAttribute('width') / 2}px`;
-      body.style.top = `${-svg.getAttribute('height') / 2}px`;
+  /* ---- The vehicle ----
+   * The marker sits on the vehicle's middle and carries its number. Each car is drawn on its own: on its line
+   * a car rests at its front and rear on the track (track.js), so a train bends through a curve; off its line
+   * the vehicle is one stiff body that turns smoothly towards where it is going. The marker also keeps:
+   * look { mode, colour }, track and trackSource (the path it was made from), along (metres along the
+   * track; null off it), heading and aim (degrees, off the track), target and time (the last position). */
+
+  function tick(now) {
+    frame = 0;
+    const v = vehicleMarker;
+    if (!v) return;
+    const dt = lastFrame ? Math.min(100, now - lastFrame) : 16;
+    lastFrame = now;
+    let moving = false;
+    if (motion) {
+      const share = Math.min(1, (now - motion.start) / motion.duration);
+      if (motion.kind === 'track') {
+        v.along = motion.from + (motion.to - motion.from) * share;
+        const p = pointAt(v.track, v.along);
+        v.moveTo(p.lat, p.lon);
+      } else {
+        v.moveTo(motion.from.lat + (motion.to.lat - motion.from.lat) * share, motion.from.lon + (motion.to.lon - motion.from.lon) * share);
+      }
+      if (share >= 1) {
+        const then = motion.then;
+        motion = null;
+        if (then) then();
+      } else moving = true;
     }
-    body.style.transform = `rotate(${Math.round((vehicleMarker.heading - 90) * 10) / 10}deg)`;
+    if (following) map.setCenter(v.position);
+    const turning = drawCars(dt);
+    if (moving || turning) frame = requestAnimationFrame(tick);
+    else lastFrame = 0;
+  }
+  const wake = () => { if (!frame) frame = requestAnimationFrame(tick); };
+
+  // The cars as elements, made again when the kind, colour or zoom changes (a symbol far out, real size close).
+  function buildCars() {
+    const v = vehicleMarker;
+    const zoom = map.getZoom();
+    const key = `${v.look.mode}|${v.look.colour}|${zoom}`;
+    if (v.carsKey === key) return;
+    v.carsKey = key;
+    v.shape = vehicleShape(v.look.mode, zoom, v.position.lat());
+    const holder = v.element.firstChild;
+    holder.dataset.real = String(v.shape.real);
+    holder.replaceChildren(...v.shape.cars.map((car, index) => {
+      const element = document.createElement('span');
+      element.className = 'vehicle-car';
+      element.innerHTML = carSvg(v.shape, index, v.look.colour);
+      return element;
+    }));
   }
 
-  // Which way the vehicle faces at a point: along its path when it is on it, else the way the feed says it
-  // goes, else the way it moved; failing all, as it was.
-  function turn(lat, lon, movedFrom) {
-    const look = vehicleMarker.look;
-    const point = { lat, lon };
-    const heading = headingAlong(look.path, point)
-      ?? (typeof look.bearing === 'number' ? look.bearing : null)
-      ?? (movedFrom ? bearingBetween(movedFrom, point) : null);
-    if (heading !== null) vehicleMarker.heading = heading;
-    drawShape();
+  // Puts every car in place round the marker. True while the vehicle is still turning (off its line).
+  function drawCars(dt) {
+    const v = vehicleMarker;
+    buildCars();
+    const projection = v.getProjection();
+    if (!projection) return true;
+    const shape = v.shape;
+    const here = v.position;
+    const anchor = projection.fromLatLngToDivPixel(here);
+    let turning = false;
+    let places;
+    if (v.track && v.along !== null) {
+      const mpp = metresPerPixel(map.getZoom(), here.lat());
+      const spots = placeCars(v.track, v.along, shape.cars.map((car) => car * mpp), shape.gap * mpp);
+      const front = spots[spots.length - 1].heading;
+      if (front !== null) {
+        v.heading = front;
+        v.aim = front;
+      }
+      places = spots.map((spot) => {
+        const p = projection.fromLatLngToDivPixel(new maps.LatLng(spot.lat, spot.lon));
+        return { x: p.x - anchor.x, y: p.y - anchor.y, heading: spot.heading ?? v.heading };
+      });
+    } else {
+      const diff = ((v.aim - v.heading + 540) % 360) - 180;
+      if (Math.abs(diff) > 0.3) {
+        v.heading = (v.heading + diff * (1 - Math.exp(-dt / TURN_TIME)) + 360) % 360;
+        turning = true;
+      } else v.heading = v.aim;
+      const rad = (v.heading * Math.PI) / 180;
+      let rear = -shape.length / 2;
+      places = shape.cars.map((car) => {
+        const middle = rear + car / 2;
+        rear += car + shape.gap;
+        return { x: Math.sin(rad) * middle, y: -Math.cos(rad) * middle, heading: v.heading };
+      });
+    }
+    const cars = v.element.firstChild.children;
+    places.forEach((place, index) => {
+      const x = place.x - shape.cars[index] / 2 - 2;
+      const y = place.y - shape.width / 2 - 2;
+      cars[index].style.transform = `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px) rotate(${(place.heading - 90).toFixed(2)}deg)`;
+    });
+    return turning;
+  }
+
+  /* ---- The map faded away behind a metro line ----
+   * A wash over Google's map with the line drawn on it, under the stations, the vehicle and you. It covers
+   * three times the view, so panning needs no redrawing until the view leaves it. */
+  class Veil extends maps.OverlayView {
+    constructor(path, colour) {
+      super();
+      this.path = path;
+      this.element = document.createElement('div');
+      this.element.className = 'veil';
+      const wash = document.createElement('div');
+      wash.className = 'veil-wash';
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'veil-line');
+      svg.setAttribute('aria-hidden', 'true');
+      this.line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      this.line.setAttribute('fill', 'none');
+      this.line.setAttribute('stroke', colour);
+      this.line.setAttribute('stroke-width', '6');
+      this.line.setAttribute('stroke-linecap', 'round');
+      this.line.setAttribute('stroke-linejoin', 'round');
+      svg.append(this.line);
+      this.svg = svg;
+      this.element.append(wash, svg);
+      this.drawn = null;
+    }
+    onAdd() {
+      this.getPanes().overlayMouseTarget.prepend(this.element);
+    }
+    draw() {
+      const projection = this.getProjection();
+      const bounds = map.getBounds();
+      if (!projection || !bounds) return;
+      const ne = projection.fromLatLngToDivPixel(bounds.getNorthEast());
+      const sw = projection.fromLatLngToDivPixel(bounds.getSouthWest());
+      const w = Math.abs(ne.x - sw.x);
+      const h = Math.abs(sw.y - ne.y);
+      const left = Math.min(ne.x, sw.x) - w;
+      const top = Math.min(ne.y, sw.y) - h;
+      Object.assign(this.element.style, { left: `${left}px`, top: `${top}px`, width: `${3 * w}px`, height: `${3 * h}px` });
+      this.svg.setAttribute('width', String(3 * w));
+      this.svg.setAttribute('height', String(3 * h));
+      this.line.setAttribute('d', this.path.map((step, index) => {
+        const p = projection.fromLatLngToDivPixel(new maps.LatLng(step.lat, step.lon));
+        return `${index ? 'L' : 'M'}${(p.x - left).toFixed(1)} ${(p.y - top).toFixed(1)}`;
+      }).join(''));
+      this.drawn = { left, top, w, h, zoom: map.getZoom() };
+    }
+    // Drawn again only when the zoom changed or the view has moved out of what was drawn.
+    keepUp() {
+      const projection = this.getProjection();
+      const bounds = map.getBounds();
+      if (!projection || !bounds || !this.drawn) return;
+      if (this.drawn.zoom !== map.getZoom()) return this.draw();
+      const ne = projection.fromLatLngToDivPixel(bounds.getNorthEast());
+      const sw = projection.fromLatLngToDivPixel(bounds.getSouthWest());
+      const d = this.drawn;
+      const inside = Math.min(ne.x, sw.x) >= d.left && Math.max(ne.x, sw.x) <= d.left + 3 * d.w
+        && Math.min(ne.y, sw.y) >= d.top && Math.max(ne.y, sw.y) <= d.top + 3 * d.h;
+      if (!inside) this.draw();
+    }
+    onRemove() {
+      this.element.remove();
+    }
   }
 
   return {
@@ -280,108 +421,126 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
 
     /**
      * Shows where a vehicle is, moves it, or removes it with null.
-     * vehicle: { lat, lon, time, mode, colour, line, label, path (the ride's line, [{ lat, lon }]), bearing }
-     * It is drawn as its own shape (see shapes.js), turned the way it goes, with its number beside it.
-     * A new position is not jumped to: the vehicle glides there at an even pace, taking about as long as
-     * the vehicle itself took between its last two positions, so it is still moving when the next one comes.
+     * vehicle: { lat, lon, time, mode, colour, line, label, track (its line the way it goes: [{ lat, lon }]), bearing }
+     * A new position is not jumped to: the vehicle glides there at an even pace, along its line when it is
+     * on it, taking about as long as the vehicle took between its last two positions. It never goes back.
      */
     setVehicle(vehicle) {
       if (!vehicle) {
-        cancelAnimationFrame(glideFrame);
-        glide = null;
+        cancelAnimationFrame(frame);
+        frame = 0;
+        motion = null;
         if (vehicleMarker) vehicleMarker.setMap(null);
         vehicleMarker = null;
         return;
       }
-      let fresh = false;
-      if (!vehicleMarker) {
+      const fresh = !vehicleMarker;
+      if (fresh) {
         const node = document.createElement('div');
         node.className = 'vehicle';
         node.setAttribute('role', 'img');
-        const body = document.createElement('span');
-        body.className = 'vehicle-body';
+        const cars = document.createElement('span');
+        cars.className = 'vehicle-cars';
         const tag = document.createElement('span');
         tag.className = 'vehicle-tag';
-        node.append(body, tag);
+        node.append(cars, tag);
         vehicleMarker = new HtmlMarker(vehicle.lat, vehicle.lon, node);
         vehicleMarker.setMap(map);
-        vehicleMarker.time = vehicle.time || 0;
-        vehicleMarker.target = { lat: vehicle.lat, lon: vehicle.lon };
-        vehicleMarker.heading = 90;
-        fresh = true;
+        vehicleMarker.heading = typeof vehicle.bearing === 'number' ? vehicle.bearing : 90;
+        vehicleMarker.aim = vehicleMarker.heading;
+        vehicleMarker.along = null;
       }
-      const node = vehicleMarker.element;
-      vehicleMarker.look = { mode: vehicle.mode, colour: vehicle.colour, path: vehicle.path, bearing: vehicle.bearing };
-      const tag = node.lastChild;
+      const v = vehicleMarker;
+      v.look = { mode: vehicle.mode, colour: vehicle.colour };
+      const tag = v.element.lastChild;
       if (tag.textContent !== vehicle.line) tag.textContent = vehicle.line;
       tag.style.background = vehicle.colour;
-      node.setAttribute('aria-label', vehicle.label);
-      if (fresh) turn(vehicle.lat, vehicle.lon, null);
-      const target = vehicleMarker.target;
-      if (target.lat === vehicle.lat && target.lon === vehicle.lon) {
-        if (following && !glide) map.setCenter({ lat: target.lat, lng: target.lon });
-        if (!glide) drawShape();
+      v.element.setAttribute('aria-label', vehicle.label);
+      if (vehicle.track !== v.trackSource) {
+        v.trackSource = vehicle.track;
+        v.track = makeTrack(vehicle.track);
+        if (v.along !== null && v.track) v.along = locate(v.track, { lat: v.position.lat(), lon: v.position.lng() }).along;
+        else v.along = null;
+        if (motion && motion.kind === 'track') motion = null;
+      }
+      const target = { lat: vehicle.lat, lon: vehicle.lon };
+      if (!fresh && v.target && v.target.lat === target.lat && v.target.lon === target.lon) {
+        wake();
         return;
       }
-      const here = vehicleMarker.position;
-      const from = { lat: here.lat(), lon: here.lng() };
-      const took = vehicle.time && vehicleMarker.time ? vehicle.time - vehicleMarker.time : 0;
-      vehicleMarker.time = vehicle.time || 0;
-      vehicleMarker.target = { lat: vehicle.lat, lon: vehicle.lon };
-      // A long way off (another trip, a gap in the feed) or motion turned down on the phone: straight there.
-      if (glideDistance(from, vehicleMarker.target) > GLIDE_FURTHEST || reducedMotion()) {
-        cancelAnimationFrame(glideFrame);
-        glide = null;
-        vehicleMarker.moveTo(vehicle.lat, vehicle.lon);
-        turn(vehicle.lat, vehicle.lon, from);
-        if (following) map.setCenter({ lat: vehicle.lat, lng: vehicle.lon });
+      const took = vehicle.time && v.time ? vehicle.time - v.time : 0;
+      v.time = vehicle.time || 0;
+      v.target = target;
+      const here = { lat: v.position.lat(), lon: v.position.lng() };
+      const found = v.track ? locate(v.track, target, v.along) : null;
+      const onTrack = Boolean(found && found.away <= ON_TRACK);
+      const aimAt = (to) => {
+        if (typeof vehicle.bearing === 'number') v.aim = vehicle.bearing;
+        else {
+          const towards = bearingBetween(here, to);
+          if (towards !== null) v.aim = towards;
+        }
+      };
+      // The first position, a long way off (a gap in the feed) or motion turned down on the phone: straight there.
+      if (fresh || glideDistance(here, target) > GLIDE_FURTHEST || reducedMotion()) {
+        motion = null;
+        if (onTrack) {
+          v.along = found.along;
+          const p = pointAt(v.track, v.along);
+          v.moveTo(p.lat, p.lon);
+        } else {
+          v.along = null;
+          if (!fresh) aimAt(target);
+          v.heading = v.aim;
+          v.moveTo(target.lat, target.lon);
+        }
+        wake();
         return;
       }
       const duration = Math.min(GLIDE_LONGEST, Math.max(GLIDE_SHORTEST, took || GLIDE_USUAL));
-      glide = { from, to: vehicleMarker.target, start: performance.now(), duration };
-      cancelAnimationFrame(glideFrame);
-      const step = (now) => {
-        if (!glide || !vehicleMarker) return;
-        const share = Math.min(1, (now - glide.start) / glide.duration);
-        const lat = glide.from.lat + (glide.to.lat - glide.from.lat) * share;
-        const lon = glide.from.lon + (glide.to.lon - glide.from.lon) * share;
-        vehicleMarker.moveTo(lat, lon);
-        turn(lat, lon, glide.from);
-        if (following) map.setCenter({ lat, lng: lon });
-        if (share < 1) glideFrame = requestAnimationFrame(step);
-        else glide = null;
-      };
-      glideFrame = requestAnimationFrame(step);
+      const start = performance.now();
+      if (onTrack && v.along !== null) {
+        let to = found.along;
+        if (to < v.along && v.along - to < NEVER_BACK) to = v.along;
+        motion = { kind: 'track', from: v.along, to, start, duration };
+      } else {
+        // Off its line, or joining it: straight there, and on the line from then on.
+        const end = onTrack ? pointAt(v.track, found.along) : target;
+        v.along = null;
+        aimAt(end);
+        motion = { kind: 'free', from: here, to: end, start, duration, then: onTrack ? () => { v.along = found.along; } : null };
+      }
+      wake();
     },
 
     /** Keeps the vehicle in the middle of the map at `zoom`, or stops doing so. */
     followVehicle(on, zoom = FOLLOW_ZOOM) {
       following = on;
       if (!on || !vehicleMarker) return;
-      const here = vehicleMarker.position;
-      map.setCenter(here);
       if (map.getZoom() !== zoom) map.setZoom(zoom);
+      map.panTo(vehicleMarker.position);
+      wake();
     },
 
     /**
-     * Draws a whole metro line under the trip, with every station and its name, or removes it with null.
+     * Fades the map away and draws a whole metro line with every station and its name over it, or brings the
+     * map back with null.
      * branch: { path, stations: [{ name, lat, lon }] } (see metro-net.js).
      */
     setLine(branch, colour) {
-      if (lineTrack) lineTrack.setMap(null);
-      lineTrack = null;
       stationMarkers.forEach((marker) => marker.setMap(null));
       stationMarkers = [];
+      if (veil) {
+        const old = veil;
+        veil = null;
+        old.element.classList.remove('on');
+        setTimeout(() => old.setMap(null), reducedMotion() ? 0 : FADE_TIME);
+      }
       if (!branch) return;
-      lineTrack = new Polyline({
-        map,
-        path: branch.path.map((step) => ({ lat: step.lat, lng: step.lon })),
-        strokeColor: colour,
-        strokeOpacity: 1,
-        strokeWeight: 6,
-        clickable: false,
-        zIndex: 1,
-      });
+      veil = new Veil(branch.path, colour);
+      veil.setMap(map);
+      const shown = veil;
+      setTimeout(() => shown.element.classList.add('on'), 30); // a moment later, so the fade runs
       stationMarkers = branch.stations.map((station) => {
         const node = document.createElement('div');
         node.className = 'station';

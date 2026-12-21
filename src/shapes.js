@@ -57,25 +57,34 @@ export function vehicleShape(mode, zoom, lat) {
 
 const n = (value) => Math.round(value * 10) / 10;
 
-/** SVG markup of a shape, its front to the right; `pad` pixels round it for the white edge. */
+// One car's outline at x, its front to the right: a rounded nose and a window on the front car.
+function carParts(x, y0, car, w, round, front) {
+  const r = Math.min(round, w / 2, car / 2);
+  const nose = front ? Math.min(w / 2, car / 3) : r;
+  const body = `<path d="M${n(x + r)} ${n(y0)}H${n(x + car - nose)}Q${n(x + car)} ${n(y0)} ${n(x + car)} ${n(y0 + nose)}V${n(y0 + w - nose)}Q${n(x + car)} ${n(y0 + w)} ${n(x + car - nose)} ${n(y0 + w)}H${n(x + r)}Q${n(x)} ${n(y0 + w)} ${n(x)} ${n(y0 + w - r)}V${n(y0 + r)}Q${n(x)} ${n(y0)} ${n(x + r)} ${n(y0)}Z"/>`;
+  const window = front && car > 6
+    ? `<rect x="${n(x + car - Math.max(2, w * 0.55))}" y="${n(y0 + w * 0.22)}" width="${n(Math.max(1, w * 0.22))}" height="${n(w * 0.56)}" rx="${n(w * 0.1)}" fill="#ffffff" fill-opacity="0.85" stroke="none"/>`
+    : '';
+  return body + window;
+}
+
+const svgOf = (width, height, colour, inner) => `<svg width="${n(width)}" height="${n(height)}" viewBox="0 0 ${n(width)} ${n(height)}" aria-hidden="true"><g fill="${colour}" stroke="#ffffff" stroke-width="2" stroke-linejoin="round">${inner}</g></svg>`;
+
+/** SVG markup of a whole shape, its front to the right; `pad` pixels round it for the white edge. */
 export function shapeSvg(shape, colour, pad = 2) {
-  const w = shape.width;
   let x = pad;
-  const y0 = pad;
   const parts = shape.cars.map((car, index) => {
-    const front = index === shape.cars.length - 1;
-    const r = Math.min(shape.round, w / 2, car / 2);
-    const nose = front ? Math.min(w / 2, car / 3) : r;
-    const body = `<path d="M${n(x + r)} ${n(y0)}H${n(x + car - nose)}Q${n(x + car)} ${n(y0)} ${n(x + car)} ${n(y0 + nose)}V${n(y0 + w - nose)}Q${n(x + car)} ${n(y0 + w)} ${n(x + car - nose)} ${n(y0 + w)}H${n(x + r)}Q${n(x)} ${n(y0 + w)} ${n(x)} ${n(y0 + w - r)}V${n(y0 + r)}Q${n(x)} ${n(y0)} ${n(x + r)} ${n(y0)}Z"/>`;
-    const window = front && car > 6
-      ? `<rect x="${n(x + car - Math.max(2, w * 0.55))}" y="${n(y0 + w * 0.22)}" width="${n(Math.max(1, w * 0.22))}" height="${n(w * 0.56)}" rx="${n(w * 0.1)}" fill="#ffffff" fill-opacity="0.85" stroke="none"/>`
-      : '';
+    const part = carParts(x, pad, car, shape.width, shape.round, index === shape.cars.length - 1);
     x += car + shape.gap;
-    return body + window;
+    return part;
   });
-  const width = n(shape.length + pad * 2);
-  const height = n(w + pad * 2);
-  return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true"><g fill="${colour}" stroke="#ffffff" stroke-width="2" stroke-linejoin="round">${parts.join('')}</g></svg>`;
+  return svgOf(shape.length + pad * 2, shape.width + pad * 2, colour, parts.join(''));
+}
+
+/** SVG markup of one car of a shape (index counts from the rear), for drawing each car on its own. */
+export function carSvg(shape, index, colour, pad = 2) {
+  const car = shape.cars[index];
+  return svgOf(car + pad * 2, shape.width + pad * 2, colour, carParts(pad, pad, car, shape.width, shape.round, index === shape.cars.length - 1));
 }
 
 /** The compass direction from a to b, in degrees clockwise from north. */

@@ -693,7 +693,9 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 /* ---------- One trip: the number, the map, then each part down the sheet ---------- */
 
 .hero { display: flex; flex-direction: column; gap: 8px; }
-.summary { color: var(--muted); font: 12.5px/1.4 var(--mono); }
+.summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; color: var(--text); font: 500 16px/1.3 var(--sans); }
+.summary-part { display: inline-flex; align-items: center; gap: 6px; }
+.summary-part svg { flex: none; }
 
 .tripmap { overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--radius-xl); background: var(--card); }
 
@@ -832,7 +834,7 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 
 /* ---------- The map and what is drawn on it ---------- */
 
-.mapbox { position: relative; height: 26dvh; min-height: 170px; overflow: hidden; }
+.mapbox { position: relative; height: 38dvh; min-height: 240px; overflow: hidden; }
 
 .map { position: absolute; inset: 0; }
 
@@ -892,15 +894,23 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 /* The vehicle itself: its own shape in the line's colour, turned the way it goes (src/shapes.js), and its
    number upright beside it. The element sits on the vehicle's point with no size of its own. */
 .vehicle { width: 0; height: 0; z-index: 2; }
-.vehicle-body {
-  position: absolute;
-  display: block;
-  line-height: 0;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
-}
-.vehicle-body svg { display: block; }
+.vehicle-cars { position: absolute; left: 0; top: 0; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45)); }
+.vehicle-car { position: absolute; left: 0; top: 0; display: block; line-height: 0; will-change: transform; }
+.vehicle-car svg { display: block; }
 /* The stations of the metro line you follow: a ring, and the name when the map is close enough. */
-.station { width: 0; height: 0; z-index: 1; }
+.station { width: 0; height: 0; z-index: 1; animation: fade-in 600ms ease both; }
+@keyframes fade-in { from { opacity: 0; } }
+
+/* Following a metro train the map fades away behind its line: a wash over Google's map, the line on it. */
+.veil { position: absolute; z-index: 0; pointer-events: none; }
+.veil-wash, .veil-line { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity 600ms ease; }
+.veil-wash { width: 100%; height: 100%; background: #f4f4f2; }
+.veil.on .veil-wash { opacity: 0.9; }
+.veil.on .veil-line { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .veil-wash, .veil-line { transition: none; }
+  .station { animation: none; }
+}
 .station-dot {
   position: absolute;
   left: -6px; top: -6px;

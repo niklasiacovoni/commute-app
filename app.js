@@ -14,13 +14,14 @@ import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
 import { CALLS_A_DAY, callsToday, getTrafiklabKey, setTrafiklabKey, trafiklab } from './src/providers/trafiklab.js';
 import { findVehicle, matchRide, newerPosition, rideToFollow } from './src/vehicles.js';
 import { branchOf } from './src/metro-net.js';
+import { orient } from './src/track.js';
 import { tripTrouble } from './src/trouble.js';
 import { countdown } from './src/countdown.js';
 import { describeBackup, makeBackup, readBackup } from './src/backup.js';
 import { allChanges, changeBoard, joinTrips, patternOf, takeOnward, waitMinutes } from './src/connections.js';
 import { WALK_LIMIT_MINUTES, joinStops, mergeFromStops, sensibleTrips, sitesNear, stopsFromTrips } from './src/nearby.js';
 
-export const VERSION = '0.20';
+export const VERSION = '0.21';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -110,7 +111,9 @@ const state = {
   followVehicle: false, // the map keeps the vehicle in its middle (the "Följ bussen" pill)
   lineWanted: false, // the whole metro line is drawn: from "Följ tåget" until the locate button or leaving the trip
   lineShown: null, // the metro line on the map now
-  lineRun: 0,
+  autoFollow: false, // an opened trip follows its vehicle as soon as it is found
+  metroLines: new Map(), // metro line -> its whole line from SL (metro-net.js), asked for once
+  metroAsked: new Set(),
 };
 
 /* ---------- Getting around ---------- */
@@ -301,12 +304,12 @@ function timesOf(trip) {
 
 // The big number and what it counts: "Gå om" 4 "min", and on a saved commute when you are there.
 // With walking time left out it counts to the ride: "Går om".
-function countBox(trip, withArrival) {
+function countBox(trip, withArrival, withLive = true) {
   const times = timesOf(trip);
   const count = countdown(state.walking || trip.walkOnly ? trip : { legs: ridesOf(trip), dep: times.dep, arr: times.arr }, Date.now());
   const box = el('span', 'count');
   const label = el('span', 'count-label');
-  if (trip.legs.some((leg) => leg.live)) label.append(el('i', 'live-dot'));
+  if (withLive && trip.legs.some((leg) => leg.live)) label.append(el('i', 'live-dot'));
   label.append(document.createTextNode(count.label));
   const number = el('span', count.unit ? 'count-number' : 'count-number plain', count.number);
   if (count.unit) number.append(el('small', '', count.unit));
@@ -1190,6 +1193,7 @@ function openTrip(trip) {
   state.follow = true;
   state.followVehicle = false;
   state.lineWanted = false;
+  state.autoFollow = true;
   if (settings.get('headingWanted', false)) startHeading(); // straight from the tap, as an iPhone asks for
   go('trip');
 }
@@ -1438,7 +1442,7 @@ function transferRow(minutes, ride) {
 
 // The number on top of the trip: minutes until you leave, then minutes until you are there.
 function renderHero() {
-  if (state.trip) $('trip-hero').replaceChildren(countBox(state.trip, false));
+  if (state.trip) $('trip-hero').replaceChildren(countBox(state.trip, false, false));
 }
 
 function renderTrip() {
@@ -1447,9 +1451,15 @@ function renderTrip() {
 
   $('trip-route').textContent = `${state.from ? state.from.name : trip.legs[0].from.name} → ${state.to ? state.to.name : trip.legs[trip.legs.length - 1].to.name}`;
   renderHero();
-  const changes = trip.changes === 0 ? 'inga byten' : trip.changes === 1 ? '1 byte' : `${trip.changes} byten`;
-  const shownTimes = timesOf(trip);
-  $('trip-summary').textContent = `${clock(shownTimes.dep)} → ${clock(shownTimes.arr)} · ${formatDuration(shownTimes.minutes)} · ${changes}`;
+  // Under the big number, in plain words: how long the trip takes and how many changes. The clock times are
+  // in the parts below.
+  const changes = trip.changes === 0 ? 'Inga byten' : trip.changes === 1 ? '1 byte' : `${trip.changes} byten`;
+  const fact = (name, text) => {
+    const part = el('span', 'summary-part');
+    part.append(iconEl(name, 19), document.createTextNode(text));
+    return part;
+  };
+  $('trip-summary').replaceChildren(fact('clock', `${formatDuration(timesOf(trip).minutes)} resa`), fact('transfer', changes));
 
   // Late, cancelled, or a change that cannot be made: said plainly on top, with a way to other trips.
   const trouble = tripTrouble(trip);
@@ -1589,6 +1599,7 @@ async function showTripMap() {
       state.follow = false;
       $('b-locate').classList.remove('on');
       if (state.followVehicle) setFollowVehicle(false);
+      state.autoFollow = false;
     });
     $('map-note').hidden = true;
     $('b-locate').hidden = false;
@@ -1735,13 +1746,19 @@ function showVehicle() {
             time: follow.found.time,
             bearing: follow.found.bearing,
             mode: ride.mode,
-            path: ride.path,
+            track: rideTrack(ride),
             colour: lineColour(ride.mode, ride.line, ride.lineName) || '#141414',
             line: ride.line,
             label: `${VEHICLE_NOUN[ride.mode] || 'Fordonet'}, linje ${ride.line}`,
           }
         : null,
     );
+  }
+  if (ride && ride.mode === 'metro') loadMetroLine(ride.line);
+  // An opened trip goes straight to following its vehicle, once there is one to follow.
+  if (state.autoFollow && state.map && follow && follow.status === 'found' && ride) {
+    state.autoFollow = false;
+    setFollowVehicle(true);
   }
   showFollowButton();
   showRideLine();
@@ -1863,21 +1880,38 @@ function showRideLine() {
   if (!state.map) return;
   const ride = state.vehicle && state.trip ? state.trip.legs[state.vehicle.index] : null;
   const wanted = state.lineWanted && ride && ride.mode === 'metro' && branchOf(ride.line) ? ride.line : null;
-  if (wanted === state.lineShown) return;
-  state.lineShown = wanted;
-  const run = ++state.lineRun;
-  if (!wanted) {
-    state.map.setLine(null);
-    return;
-  }
-  sl.metroLine(wanted)
+  const branch = wanted ? state.metroLines.get(wanted) : null;
+  if (wanted && !branch) loadMetroLine(wanted);
+  const shown = branch ? wanted : null;
+  if (shown === state.lineShown) return;
+  state.lineShown = shown;
+  state.map.setLine(branch || null, branch ? lineColour('metro', wanted, ride.lineName) || '#161616' : null);
+}
+
+// A metro line from SL, once (kept on the phone a month, see sl.metroLine). When it comes the vehicle and
+// the line on the map are drawn again with it; if SL does not answer it is asked again later.
+function loadMetroLine(line) {
+  if (!branchOf(line) || state.metroLines.has(line) || state.metroAsked.has(line)) return;
+  state.metroAsked.add(line);
+  sl.metroLine(line)
     .then((branch) => {
-      if (run !== state.lineRun || !state.map) return;
-      state.map.setLine(branch, lineColour('metro', wanted, ride.lineName) || '#161616');
+      if (!branch) return;
+      state.metroLines.set(line, branch);
+      if (state.screen === 'trip') showVehicle();
     })
-    .catch(() => {
-      if (run === state.lineRun) state.lineShown = null; // asked again with the next position
-    });
+    .catch(() => state.metroAsked.delete(line));
+}
+
+// The line a ride's vehicle runs on, the way it goes: for the metro the whole line, so a train on its way to
+// your station is on it too; else the ride's own part. Kept on the ride, so the map sees the same line again.
+function rideTrack(ride) {
+  const branch = ride.mode === 'metro' ? state.metroLines.get(ride.line) : null;
+  if (!branch) return ride.path;
+  if (ride.trackOf !== branch) {
+    ride.track = orient(branch.path, ride.from, ride.to);
+    ride.trackOf = branch;
+  }
+  return ride.track;
 }
 
 function stopFollowingVehicle() {
@@ -1942,6 +1976,7 @@ async function startHeading() {
 
 function locate() {
   startHeading();
+  state.autoFollow = false;
   if (state.followVehicle) setFollowVehicle(false);
   state.lineWanted = false;
   showRideLine();
