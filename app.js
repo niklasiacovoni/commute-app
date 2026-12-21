@@ -12,14 +12,14 @@ import { icon } from './src/icons.js';
 import { MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
 import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
 import { CALLS_A_DAY, callsToday, getTrafiklabKey, setTrafiklabKey, trafiklab } from './src/providers/trafiklab.js';
-import { findVehicle, matchRide, rideToFollow } from './src/vehicles.js';
+import { findVehicle, matchRide, newerPosition, rideToFollow } from './src/vehicles.js';
 import { tripTrouble } from './src/trouble.js';
 import { countdown } from './src/countdown.js';
 import { describeBackup, makeBackup, readBackup } from './src/backup.js';
 import { allChanges, changeBoard, joinTrips, patternOf, takeOnward, waitMinutes } from './src/connections.js';
 import { WALK_LIMIT_MINUTES, joinStops, mergeFromStops, sensibleTrips, sitesNear, stopsFromTrips } from './src/nearby.js';
 
-export const VERSION = '0.17';
+export const VERSION = '0.19';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -106,6 +106,7 @@ const state = {
   vehicleRun: 0,
   vehicleTimer: null,
   vehicleShown: '',
+  followVehicle: false, // the map keeps the vehicle in its middle (the "Följ bussen" pill)
 };
 
 /* ---------- Getting around ---------- */
@@ -1183,6 +1184,7 @@ function openTrip(trip) {
   state.trip = trip;
   state.openStops = new Set();
   state.follow = true;
+  state.followVehicle = false;
   if (settings.get('headingWanted', false)) startHeading(); // straight from the tap, as an iPhone asks for
   go('trip');
 }
@@ -1500,6 +1502,7 @@ function mapNote(text, actionLabel, action) {
   button.onclick = action || null;
   $('map-note').hidden = false;
   $('b-locate').hidden = true;
+  $('b-follow').hidden = true;
 }
 
 // What to draw for a trip: a line for each leg and a dot for each stop.
@@ -1580,6 +1583,7 @@ async function showTripMap() {
     state.map.onUserDrag(() => {
       state.follow = false;
       $('b-locate').classList.remove('on');
+      if (state.followVehicle) setFollowVehicle(false);
     });
     $('map-note').hidden = true;
     $('b-locate').hidden = false;
@@ -1723,14 +1727,18 @@ function showVehicle() {
         ? {
             lat: follow.found.lat,
             lon: follow.found.lon,
+            time: follow.found.time,
+            bearing: follow.found.bearing,
+            mode: ride.mode,
+            path: ride.path,
             colour: lineColour(ride.mode, ride.line, ride.lineName) || '#141414',
-            icon: icon(ride.mode, 16),
             line: ride.line,
             label: `${VEHICLE_NOUN[ride.mode] || 'Fordonet'}, linje ${ride.line}`,
           }
         : null,
     );
   }
+  showFollowButton();
   // The first time the vehicle is found the map zooms out to take it in, unless you have moved the map
   // yourself or it is too far away to be worth the lost detail.
   if (state.map && follow && follow.status === 'found' && !follow.fitted && state.follow) {
@@ -1791,8 +1799,8 @@ async function followVehicle() {
       if (follow.tripIds.length) {
         const found = findVehicle(await trafiklab.vehicles({ maxAge: FEED_FRESH }), follow.tripIds);
         if (run !== state.vehicleRun) return;
-        follow.found = found;
-        follow.status = found ? 'found' : 'nopos';
+        follow.found = newerPosition(follow.found, found);
+        follow.status = follow.found ? 'found' : 'nopos';
       } else {
         follow.found = null;
         follow.status = follow.known === 0 ? 'unknown' : 'waiting';
@@ -1807,6 +1815,36 @@ async function followVehicle() {
 
   showVehicle();
   if (again !== null && state.screen === 'trip' && !document.hidden) state.vehicleTimer = setTimeout(followVehicle, again);
+}
+
+// The pill on the map, "Följ bussen": the map keeps the vehicle in its middle, close in, until you move the
+// map, tap the pill again or tap the locate button.
+function showFollowButton() {
+  const button = $('b-follow');
+  const follow = state.vehicle;
+  const ride = follow && state.trip ? state.trip.legs[follow.index] : null;
+  const found = Boolean(state.map && follow && follow.status === 'found' && ride);
+  button.hidden = !found && !state.followVehicle;
+  if (button.hidden) return;
+  const noun = ride ? (VEHICLE_NOUN[ride.mode] || 'Fordonet').toLowerCase() : 'fordonet';
+  const text = state.followVehicle ? `Följer ${noun}` : `Följ ${noun}`;
+  if (button.dataset.text === text) return;
+  button.dataset.text = text;
+  button.classList.toggle('on', state.followVehicle);
+  button.setAttribute('aria-pressed', String(state.followVehicle));
+  const parts = [iconEl(ride ? ride.mode : 'bus', 20), el('span', '', text)];
+  if (state.followVehicle) parts.push(crossEl(18));
+  button.replaceChildren(...parts);
+}
+
+function setFollowVehicle(on) {
+  state.followVehicle = on;
+  if (on) {
+    state.follow = false;
+    $('b-locate').classList.remove('on');
+  }
+  if (state.map) state.map.followVehicle(on);
+  showFollowButton();
 }
 
 function stopFollowingVehicle() {
@@ -1832,6 +1870,7 @@ function leaveTrip() {
   state.heroTimer = null;
   stopWatchingPosition();
   stopFollowingVehicle();
+  if (state.followVehicle) setFollowVehicle(false);
   clearTimeout(state.tripTimer);
   state.tripTimer = null;
 }
@@ -1868,6 +1907,7 @@ async function startHeading() {
 
 function locate() {
   startHeading();
+  if (state.followVehicle) setFollowVehicle(false);
   state.follow = true;
   $('b-locate').classList.add('on');
   if (!state.map || !state.trip) return;
@@ -2185,6 +2225,10 @@ function start() {
   $('b-saved-undo').addEventListener('click', undoRemove);
   $('b-locate').append(iconEl('here', 22));
   $('b-locate').addEventListener('click', locate);
+  $('b-follow').addEventListener('click', () => {
+    if (state.followVehicle) locate();
+    else setFollowVehicle(true);
+  });
   if (!hasCompassEvents()) state.heading = 'unsupported';
   else if (!mustAsk()) startHeading(); // phones that need no question start at once
 

@@ -58,13 +58,29 @@ export function matchRide(ride, trips) {
   return { tripIds: ranked.filter(([, count]) => count === best).map(([index]) => trips[index].tripId), known };
 }
 
-/** The first of the given trips that has a vehicle with a position. */
+/**
+ * The first of the given trips that has a vehicle with a position. The feed can list the same trip more
+ * than once, with positions of different ages: the newest is taken, so the vehicle never seems to jump back.
+ */
 export function findVehicle(vehicles, tripIds) {
   for (const tripId of tripIds) {
-    const vehicle = vehicles.find((candidate) => candidate.tripId === tripId && typeof candidate.lat === 'number' && typeof candidate.lon === 'number');
-    if (vehicle) return vehicle;
+    let newest = null;
+    for (const candidate of vehicles) {
+      if (candidate.tripId !== tripId || typeof candidate.lat !== 'number' || typeof candidate.lon !== 'number') continue;
+      if (!newest || (candidate.time || 0) > (newest.time || 0)) newest = candidate;
+    }
+    if (newest) return newest;
   }
   return null;
+}
+
+/**
+ * The position to show: the one just found, unless it is older than the one already shown for the same
+ * trip (a list fetched a moment earlier can answer after a newer one).
+ */
+export function newerPosition(shown, found) {
+  if (!shown || !found || shown.tripId !== found.tripId) return found;
+  return (found.time || 0) >= (shown.time || 0) ? found : shown;
 }
 
 /** The ride to follow in a trip: the first one that has not arrived yet. */

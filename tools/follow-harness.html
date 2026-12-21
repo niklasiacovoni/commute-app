@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<title>Pendla: the vehicle's glide and follow, with a stand-in for Google's map</title>
+</head>
+<body>
+<div id="map" style="width: 390px; height: 220px"></div>
+<script type="module">
+// A stand-in for just the parts of Google's map that src/map.js uses. No key and no network.
+// Opened by tools/check-follow.mjs, which reads window.result.
+class LatLng {
+  constructor(lat, lng) { this._lat = typeof lat === 'object' ? lat.lat : lat; this._lng = typeof lat === 'object' ? lat.lng : lng; }
+  lat() { return this._lat; }
+  lng() { return this._lng; }
+}
+const pane = document.createElement('div');
+document.body.append(pane);
+class FakeMap {
+  constructor(element, options) { this.center = new LatLng(options.center); this.zoom = options.zoom; this.centred = 0; }
+  setCenter(point) { this.center = point instanceof LatLng ? point : new LatLng(point); this.centred += 1; }
+  getCenter() { return this.center; }
+  panTo(point) { this.setCenter(point); }
+  getZoom() { return this.zoom; }
+  setZoom(zoom) { this.zoom = zoom; }
+  fitBounds() {}
+  addListener() {}
+}
+class OverlayView {
+  setMap(map) {
+    const had = this.map;
+    this.map = map;
+    if (map && !had) { this.onAdd(); this.draw(); }
+    if (!map && had) this.onRemove();
+  }
+  getPanes() { return { overlayMouseTarget: pane }; }
+  getProjection() { return this.map ? { fromLatLngToDivPixel: (p) => ({ x: p.lng() * 1e5, y: p.lat() * 1e5 }) } : null; }
+}
+let lastMap = null;
+const maps = {
+  LatLng, OverlayView,
+  LatLngBounds: class { extend() {} },
+  Polyline: class { setMap() {} },
+  SymbolPath: { CIRCLE: 0 },
+  event: { addListenerOnce() {} },
+  importLibrary: async (name) => (name === 'maps' ? { Map: class extends FakeMap { constructor(...a) { super(...a); lastMap = this; } }, Polyline: maps.Polyline } : {}),
+};
+window.google = { maps };
+// The page asks for Google's script; answer at once as if it had loaded.
+const append = document.head.appendChild.bind(document.head);
+document.head.appendChild = (node) => {
+  if (node.tagName === 'SCRIPT' && String(node.src).includes('maps.googleapis.com')) { setTimeout(() => window.__pendlaMapsReady(), 0); return node; }
+  return append(node);
+};
+
+const { createMap, FOLLOW_ZOOM } = await import('../src/map.js');
+const { settings } = await import('../src/store.js');
+settings.set('googleKey', 'harness-not-a-key');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const checks = [];
+const check = (name, ok, seen) => checks.push({ name, ok: Boolean(ok), seen });
+const T0 = Date.now();
+const bus = (lat, lon, time) => ({ lat, lon, time, colour: '#0a6fb8', icon: '<svg></svg>', line: '471', label: 'Bussen, linje 471' });
+
+try {
+  const map = await createMap(document.getElementById('map'), { lat: 59.3, lon: 18.1, zoom: 13 });
+  const marker = () => pane.querySelector('.vehicle');
+  // The marker's place, read back from its CSS (which keeps about 6 digits: some metres here).
+  const at = () => { const m = marker(); return { x: parseFloat(m.style.left) / 1e5, y: parseFloat(m.style.top) / 1e5 }; };
+
+  map.setVehicle(bus(59.3000, 18.1000, T0));
+  check('the first position is shown at once', Math.abs(at().y - 59.3) < 1e-9, at());
+
+  // 2 seconds later the bus is 100 m further north: it glides there over those 2 seconds.
+  map.setVehicle(bus(59.3009, 18.1000, T0 + 2000));
+  await sleep(50);
+  const early = at().y;
+  check('a new position is not jumped to', early < 59.3003, early);
+  await sleep(950);
+  const mid = at().y;
+  check('half way through, the bus is about half way', mid > 59.3003 && mid < 59.3006, mid);
+  await sleep(1300);
+  check('at the end it is at the new position', Math.abs(at().y - 59.3009) < 1e-9, at().y);
+
+  // Follow: the map comes in to street level with the bus in its middle.
+  map.followVehicle(true);
+  check('following zooms in to street level', lastMap.zoom >= FOLLOW_ZOOM, lastMap.zoom);
+  check('following puts the bus in the middle', Math.abs(lastMap.center.lat() - 59.3009) < 1e-9, lastMap.center.lat());
+
+  map.setVehicle(bus(59.3018, 18.1000, T0 + 4000));
+  await sleep(1000);
+  const c = lastMap.center.lat();
+  check('while it glides, the map moves with it', c > 59.3011 && c < 59.3016 && Math.abs(c - at().y) < 1e-4, { centre: c, bus: at().y });
+  await sleep(1200);
+
+  // A position far away (a gap in the feed) is jumped to, map and all.
+  map.setVehicle(bus(59.3300, 18.1000, T0 + 6000));
+  check('a far position is jumped to', Math.abs(at().y - 59.33) < 1e-9 && Math.abs(lastMap.center.lat() - 59.33) < 1e-9, at().y);
+
+  // Stop following: the map stays where it is when the bus moves on.
+  map.followVehicle(false);
+  const still = lastMap.center.lat();
+  map.setVehicle(bus(59.3305, 18.1000, T0 + 8000));
+  await sleep(2200);
+  check('not following, the map stays put', lastMap.center.lat() === still, lastMap.center.lat());
+
+  // The same position again changes nothing.
+  const before = lastMap.centred;
+  map.setVehicle(bus(59.3305, 18.1000, T0 + 8000));
+  check('the same position again does nothing', lastMap.centred === before && Math.abs(at().y - 59.3305) < 1e-9, at().y);
+
+  map.setVehicle(null);
+  check('null takes the bus away', !marker(), Boolean(marker()));
+} catch (problem) {
+  check('ran without an error', false, String(problem && problem.stack || problem));
+}
+window.result = checks;
+</script>
+</body>
+</html>

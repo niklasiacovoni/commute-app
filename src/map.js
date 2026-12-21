@@ -5,6 +5,7 @@
 
 import { settings } from './store.js';
 import { turnTowards } from './heading.js';
+import { bearingBetween, headingAlong, shapeSvg, vehicleShape } from './shapes.js';
 
 /** A Maps Demo Key allows 100 map loads a day; at the limit the map pauses until the next day. */
 export const MAP_LOADS_A_DAY = 100;
@@ -27,6 +28,23 @@ export function mapLoadsToday() {
 
 function countMapLoad() {
   settings.set(LOADS_NAME, { day: googleDay(), count: mapLoadsToday() + 1 });
+}
+
+// The vehicle's glide between two positions (see setVehicle).
+const GLIDE_USUAL = 10000; // ms, when the vehicle's own times are not known: about how often positions come
+const GLIDE_SHORTEST = 1000;
+const GLIDE_LONGEST = 15000;
+const GLIDE_FURTHEST = 1500; // metres: further than this is jumped
+/** How close the map comes when it follows the vehicle: street level. */
+export const FOLLOW_ZOOM = 16;
+
+const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Metres between two points: flat-earth, plenty for a few hundred metres.
+function glideDistance(a, b) {
+  const dy = (b.lat - a.lat) * 111320;
+  const dx = (b.lon - a.lon) * 111320 * Math.cos((a.lat * Math.PI) / 180);
+  return Math.hypot(dx, dy);
 }
 
 let loading = null;
@@ -92,7 +110,7 @@ export function markerClass(maps) {
 
 /**
  * Creates the map in `element`. Rejects if the script cannot be loaded.
- * Returns { setUser, setHeading, drawTrip, setVehicle, setStops, setRoute, show, panTo, onUserDrag }.
+ * Returns { setUser, setHeading, drawTrip, setVehicle, followVehicle, setStops, setRoute, show, panTo, onUserDrag }.
  */
 export async function createMap(element, { lat, lon, zoom = 15 }) {
   const key = getKey();
@@ -122,9 +140,45 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
   let tripLines = [];
   let tripDots = [];
   let vehicleMarker = null;
+  let glide = null; // the vehicle on its way between two positions: { from, to, start, duration }
+  let glideFrame = 0;
+  let following = false; // the map keeps the vehicle in its middle
   // `Map` is Google's map in here, so the plain kind is asked for by its full name.
   const dragListeners = new Set();
   map.addListener('dragstart', () => dragListeners.forEach((callback) => callback()));
+  // The vehicle's shape is a symbol far out and its real size close in: drawn again when the zoom changes.
+  map.addListener('zoom_changed', () => { if (vehicleMarker) drawShape(); });
+
+  // The vehicle's shape, at the map's zoom, turned the way it goes. Its number stays upright beside it.
+  function drawShape() {
+    const look = vehicleMarker.look;
+    const here = vehicleMarker.position;
+    const zoom = map.getZoom();
+    const key = `${look.mode}|${look.colour}|${zoom}`;
+    const body = vehicleMarker.element.firstChild;
+    if (body.dataset.key !== key) {
+      const shape = vehicleShape(look.mode, zoom, here.lat());
+      body.innerHTML = shapeSvg(shape, look.colour);
+      body.dataset.key = key;
+      body.dataset.real = String(shape.real);
+      const svg = body.firstChild;
+      body.style.left = `${-svg.getAttribute('width') / 2}px`;
+      body.style.top = `${-svg.getAttribute('height') / 2}px`;
+    }
+    body.style.transform = `rotate(${Math.round((vehicleMarker.heading - 90) * 10) / 10}deg)`;
+  }
+
+  // Which way the vehicle faces at a point: along its path when it is on it, else the way the feed says it
+  // goes, else the way it moved; failing all, as it was.
+  function turn(lat, lon, movedFrom) {
+    const look = vehicleMarker.look;
+    const point = { lat, lon };
+    const heading = headingAlong(look.path, point)
+      ?? (typeof look.bearing === 'number' ? look.bearing : null)
+      ?? (movedFrom ? bearingBetween(movedFrom, point) : null);
+    if (heading !== null) vehicleMarker.heading = heading;
+    drawShape();
+  }
 
   return {
     setUser(userLat, userLon) {
@@ -215,29 +269,87 @@ export async function createMap(element, { lat, lon, zoom = 15 }) {
 
     /**
      * Shows where a vehicle is, moves it, or removes it with null.
-     * vehicle: { lat, lon, colour, icon (SVG markup of the app's own), line, label }
+     * vehicle: { lat, lon, time, mode, colour, line, label, path (the ride's line, [{ lat, lon }]), bearing }
+     * It is drawn as its own shape (see shapes.js), turned the way it goes, with its number beside it.
+     * A new position is not jumped to: the vehicle glides there at an even pace, taking about as long as
+     * the vehicle itself took between its last two positions, so it is still moving when the next one comes.
      */
     setVehicle(vehicle) {
       if (!vehicle) {
+        cancelAnimationFrame(glideFrame);
+        glide = null;
         if (vehicleMarker) vehicleMarker.setMap(null);
         vehicleMarker = null;
         return;
       }
+      let fresh = false;
       if (!vehicleMarker) {
         const node = document.createElement('div');
         node.className = 'vehicle';
+        node.setAttribute('role', 'img');
+        const body = document.createElement('span');
+        body.className = 'vehicle-body';
+        const tag = document.createElement('span');
+        tag.className = 'vehicle-tag';
+        node.append(body, tag);
         vehicleMarker = new HtmlMarker(vehicle.lat, vehicle.lon, node);
         vehicleMarker.setMap(map);
+        vehicleMarker.time = vehicle.time || 0;
+        vehicleMarker.target = { lat: vehicle.lat, lon: vehicle.lon };
+        vehicleMarker.heading = 90;
+        fresh = true;
       }
       const node = vehicleMarker.element;
-      const holder = document.createElement('span');
-      holder.innerHTML = vehicle.icon;
-      const line = document.createElement('span');
-      line.textContent = vehicle.line;
-      node.replaceChildren(...holder.childNodes, line);
-      node.style.background = vehicle.colour;
+      vehicleMarker.look = { mode: vehicle.mode, colour: vehicle.colour, path: vehicle.path, bearing: vehicle.bearing };
+      const tag = node.lastChild;
+      if (tag.textContent !== vehicle.line) tag.textContent = vehicle.line;
+      tag.style.background = vehicle.colour;
       node.setAttribute('aria-label', vehicle.label);
-      vehicleMarker.moveTo(vehicle.lat, vehicle.lon);
+      if (fresh) turn(vehicle.lat, vehicle.lon, null);
+      const target = vehicleMarker.target;
+      if (target.lat === vehicle.lat && target.lon === vehicle.lon) {
+        if (following && !glide) map.setCenter({ lat: target.lat, lng: target.lon });
+        if (!glide) drawShape();
+        return;
+      }
+      const here = vehicleMarker.position;
+      const from = { lat: here.lat(), lon: here.lng() };
+      const took = vehicle.time && vehicleMarker.time ? vehicle.time - vehicleMarker.time : 0;
+      vehicleMarker.time = vehicle.time || 0;
+      vehicleMarker.target = { lat: vehicle.lat, lon: vehicle.lon };
+      // A long way off (another trip, a gap in the feed) or motion turned down on the phone: straight there.
+      if (glideDistance(from, vehicleMarker.target) > GLIDE_FURTHEST || reducedMotion()) {
+        cancelAnimationFrame(glideFrame);
+        glide = null;
+        vehicleMarker.moveTo(vehicle.lat, vehicle.lon);
+        turn(vehicle.lat, vehicle.lon, from);
+        if (following) map.setCenter({ lat: vehicle.lat, lng: vehicle.lon });
+        return;
+      }
+      const duration = Math.min(GLIDE_LONGEST, Math.max(GLIDE_SHORTEST, took || GLIDE_USUAL));
+      glide = { from, to: vehicleMarker.target, start: performance.now(), duration };
+      cancelAnimationFrame(glideFrame);
+      const step = (now) => {
+        if (!glide || !vehicleMarker) return;
+        const share = Math.min(1, (now - glide.start) / glide.duration);
+        const lat = glide.from.lat + (glide.to.lat - glide.from.lat) * share;
+        const lon = glide.from.lon + (glide.to.lon - glide.from.lon) * share;
+        vehicleMarker.moveTo(lat, lon);
+        turn(lat, lon, glide.from);
+        if (following) map.setCenter({ lat, lng: lon });
+        if (share < 1) glideFrame = requestAnimationFrame(step);
+        else glide = null;
+      };
+      glideFrame = requestAnimationFrame(step);
+    },
+
+    /** Keeps the vehicle in the middle of the map, close in, or stops doing so. */
+    followVehicle(on) {
+      following = on;
+      if (!on || !vehicleMarker) return;
+      const here = vehicleMarker.position;
+      map.setCenter(here);
+      if (map.getZoom() < FOLLOW_ZOOM) map.setZoom(FOLLOW_ZOOM);
     },
 
     /** Draws a route as a line, or removes it with null. path: [{ lat, lon }]. */

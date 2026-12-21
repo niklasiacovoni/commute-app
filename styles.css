@@ -858,6 +858,26 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 .locate { position: absolute; right: 10px; bottom: 34px; }
 .locate.on { background: var(--ink); border-color: var(--ink); color: var(--ink-text); }
 
+/* "Följ bussen": the map keeps the vehicle in its middle. Left, clear of Google's logo below it. */
+.follow {
+  position: absolute;
+  left: 10px; bottom: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 14px 0 10px;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--text);
+  font: 500 15px/1 var(--sans);
+  white-space: nowrap;
+  transition: background-color var(--fade-fast), transform var(--move-fast);
+}
+.follow:active { transform: scale(0.97); }
+.follow.on { background: var(--ink); border-color: var(--ink); color: var(--ink-text); }
+
 /* Everything below sits on Google's map, which is light whatever the phone's mode: its colours are fixed. */
 
 /* Stops along the line: small rings in the line's colour, bigger where you get on and off, solid at the end. */
@@ -869,21 +889,27 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
   background: #ffffff;
 }
 
-/* The vehicle itself: the line's colour, its icon and its number. */
-.vehicle {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  height: 26px;
-  padding: 0 7px 0 4px;
-  border: 2px solid #ffffff;
-  border-radius: 6px;
+/* The vehicle itself: its own shape in the line's colour, turned the way it goes (src/shapes.js), and its
+   number upright beside it. The element sits on the vehicle's point with no size of its own. */
+.vehicle { width: 0; height: 0; z-index: 2; }
+.vehicle-body {
+  position: absolute;
+  display: block;
+  line-height: 0;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+}
+.vehicle-body svg { display: block; }
+.vehicle-tag {
+  position: absolute;
+  left: 10px; top: -38px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1.5px solid #ffffff;
+  border-radius: 4px;
   color: #ffffff;
-  font: 600 13px/1 var(--sans);
+  font: 600 13px/19px var(--sans);
   white-space: nowrap;
-  transform: translate(-50%, -50%);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
-  z-index: 2;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 .dot.change { width: 16px; height: 16px; margin: -8px 0 0 -8px; border-width: 4px; }

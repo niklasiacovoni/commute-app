@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { TIME_SLACK, feedArea, findVehicle, matchRide, rideToFollow } from '../src/vehicles.js';
+import { TIME_SLACK, feedArea, findVehicle, matchRide, newerPosition, rideToFollow } from '../src/vehicles.js';
 
 const T0 = Date.parse('2026-12-20T21:00:00Z');
 const min = (n) => T0 + n * 60000;
@@ -70,6 +70,24 @@ test('findVehicle: the first trip with a vehicle that has a position', () => {
   assert.equal(findVehicle(vehicles, ['a', 'b', 'c']).tripId, 'c');
   assert.equal(findVehicle(vehicles, ['a', 'b']), null);
   assert.equal(findVehicle(vehicles, []), null);
+});
+
+test('findVehicle: a trip listed twice gives its newest position, whatever the order', () => {
+  const old = { tripId: 'a', lat: 59.30, lon: 18.10, time: min(1) };
+  const now = { tripId: 'a', lat: 59.31, lon: 18.11, time: min(2) };
+  assert.equal(findVehicle([old, now], ['a']), now);
+  assert.equal(findVehicle([now, old], ['a']), now);
+});
+
+test('newerPosition: an older answer never replaces a newer position of the same trip', () => {
+  const older = { tripId: 'a', lat: 1, lon: 1, time: min(1) };
+  const newer = { tripId: 'a', lat: 2, lon: 2, time: min(2) };
+  assert.equal(newerPosition(newer, older), newer);
+  assert.equal(newerPosition(older, newer), newer);
+  assert.equal(newerPosition(null, older), older);
+  assert.equal(newerPosition(newer, null), null);
+  const otherTrip = { tripId: 'b', lat: 3, lon: 3, time: min(0) };
+  assert.equal(newerPosition(newer, otherTrip), otherTrip);
 });
 
 test('rideToFollow: the first ride that has not arrived, skipping walks, finished and cancelled rides', () => {
