@@ -120,19 +120,6 @@ export function placesFromSl(answer) {
   return places;
 }
 
-/* ---------- A station's departure board ---------- */
-
-/** [{ line, destination, time }] from the Transport API's departures; `time` is the expected one. */
-export function boardFromSl(answer) {
-  const board = [];
-  for (const departure of (answer && answer.departures) || []) {
-    const line = departure.line && departure.line.designation;
-    const time = fromStockholm(departure.expected || departure.scheduled);
-    if (line && time) board.push({ line: String(line), destination: departure.destination || '', time });
-  }
-  return board;
-}
-
 /* ---------- Trips ---------- */
 
 const time = (text) => (text ? Date.parse(text) : null);

@@ -10,7 +10,7 @@
 
 import { big } from '../store.js';
 import { packStop, unpackStop } from '../stops.js';
-import { boardFromSl, placesFromSl, stopsFromSl, tripsFromSl, walkFromSl } from './sl-data.js';
+import { placesFromSl, stopsFromSl, tripsFromSl, walkFromSl } from './sl-data.js';
 import { stockholm } from '../time.js';
 
 const TRANSPORT = 'https://transport.integration.sl.se/v1';
@@ -75,11 +75,6 @@ export const sl = {
       }
       throw error;
     }
-  },
-
-  /** The metro trains leaving a station in the next half hour: [{ line, destination, time }]. `site` is SL's number for the station. */
-  async metroBoard(site) {
-    return boardFromSl(await getJson(`${TRANSPORT}/sites/${site}/departures?transport=METRO&forecast=30`));
   },
 
   /** Stops, addresses and places matching what was typed. */
