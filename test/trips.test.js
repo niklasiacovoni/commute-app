@@ -182,7 +182,7 @@ test('lines: the metro lines have their colours, and white text reads on every b
   assert.equal(lineColour('metro', '13'), '#c8102e');
   assert.equal(lineColour('metro', '11', 'tunnelbanans blå linje 11'), '#0a6fb8');
   assert.equal(lineColour('bus', '4', 'blåbuss 4'), '#0a6fb8');
-  assert.equal(lineColour('bus', '422', 'buss 422'), null); // an ordinary bus has no colour of its own
+  assert.equal(lineColour('bus', '422', 'buss 422'), '#b4430a'); // an ordinary bus: brick
   assert.equal(lineColour('tram', '30'), '#b4540e');
   const luminance = (hex) => {
     const channel = (index) => {

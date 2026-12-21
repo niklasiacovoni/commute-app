@@ -7,7 +7,7 @@ import { settings } from './src/store.js';
 import { sl } from './src/providers/sl.js';
 import { HERE, isHere, rankPlaces, rememberPlace, samePlace } from './src/places.js';
 import { clock, formatDuration, fromStockholm, sameMinute, stockholm, whenLabel } from './src/time.js';
-import { lineColour } from './src/lines.js';
+import { kindWord, lineColour } from './src/lines.js';
 import { icon } from './src/icons.js';
 import { FOLLOW_METRO_ZOOM, FOLLOW_ZOOM, MAP_LOADS_A_DAY, createMap, getKey, mapLoadsToday, onAuthFailure, setKey } from './src/map.js';
 import { hasCompassEvents, mustAsk, watchHeading } from './src/heading.js';
@@ -21,7 +21,7 @@ import { describeBackup, makeBackup, readBackup } from './src/backup.js';
 import { allChanges, changeBoard, joinTrips, patternOf, takeOnward, waitMinutes } from './src/connections.js';
 import { WALK_LIMIT_MINUTES, joinStops, mergeFromStops, sensibleTrips, sitesNear, stopsFromTrips } from './src/nearby.js';
 
-export const VERSION = '0.21';
+export const VERSION = '0.22';
 
 const HITS_SHOWN = 8;
 const TYPING_PAUSE = 250; // ms without a keystroke before a search is sent
@@ -375,7 +375,7 @@ function boardRow(item, trip) {
   if (ride.live) soon.append(el('i', 'live-dot'));
   soon.append(document.createTextNode(minutes < 1 ? 'nu' : minutes < 60 ? `om ${minutes} min` : clock(ride.dep)));
   const line = el('span', 'board-line');
-  line.append(el('span', 'board-dep', clock(ride.dep)), modeSquare(ride.mode, describeModes([ride.mode])), lineBadge(ride), el('span', 'board-stop', shortStop(ride.from.name)), soon);
+  line.append(el('span', 'board-dep', clock(ride.dep)), lineBadge(ride), el('span', 'board-stop', shortStop(ride.from.name)), soon);
   const on = el('span', 'board-on');
   if (trip.tight) {
     const onward = trip.tight.alternatives[0].slice(0, 3).map((piece) => `:${clock(rideIn(piece).dep).slice(3)}`).join(' ');
@@ -830,11 +830,20 @@ function clockCell(live, planned) {
 }
 
 // A line's badge: its own colour when it has one, else dark on light (an ordinary bus).
+// A ride's badge in one piece: the kind's icon on no fill, then the line's number in the line's colour, a hairline
+// round the whole badge. The metro's tunnel icon is drawn bigger so it reads apart from a train. Read out as
+// one: "Buss 471".
 function lineBadge(leg) {
-  const badge = el('span', 'badge', leg.line || '–');
+  const badge = el('span', 'kind-badge');
+  badge.setAttribute('role', 'img');
+  badge.setAttribute('aria-label', `${kindWord(leg.mode, leg.line)} ${leg.line || ''}`.trim());
+  const kind = el('span', 'kind-part');
+  kind.append(iconEl(leg.mode, leg.mode === 'metro' ? 22 : 18));
+  const number = el('span', 'badge', leg.line || '–');
   const colour = lineColour(leg.mode, leg.line, leg.lineName);
-  if (colour) badge.style.background = colour;
-  else badge.classList.add('plain');
+  if (colour) number.style.background = colour;
+  else number.classList.add('plain');
+  badge.append(kind, number);
   return badge;
 }
 
@@ -856,7 +865,7 @@ function legParts(legs) {
     if (leg.kind === 'walk') {
       part.append(modeSquare('walk', 'Gå'), el('span', 'walk-box', walkLength(leg)));
     } else {
-      part.append(modeSquare(leg.mode, describeModes([leg.mode])), lineBadge(leg));
+      part.append(lineBadge(leg));
       if (leg.cancelled) part.append(el('span', 'cancelled', 'Inställd'));
       else if (leg.notices.length) {
         const warning = el('span', 'warn');
@@ -1247,7 +1256,7 @@ function rideCard(leg, index) {
 
   const top = el('div', 'lc-top');
   const icons = el('span', 'lc-icons');
-  icons.append(modeSquare(leg.mode, describeModes([leg.mode])), lineBadge(leg));
+  icons.append(lineBadge(leg));
   top.append(el('b', 'lc-stop', leg.from.name), icons);
   body.append(top);
 
@@ -1409,7 +1418,7 @@ function renderChange() {
       const line = el('div', 'board-arrive');
       const text = el('span', 'board-text');
       text.append(el('b', '', `${VEHICLE_NOUN[row.ride.mode] || 'Fordonet'} är framme`), el('span', '', `Från ${shortStop(row.ride.from.name)} ${clock(row.ride.dep)}`));
-      line.append(el('span', 'board-time', clock(row.at)), modeSquare(row.ride.mode, describeModes([row.ride.mode])), lineBadge(row.ride), text);
+      line.append(el('span', 'board-time', clock(row.at)), lineBadge(row.ride), text);
       return line;
     }
     const button = el('button', 'board-leave');
@@ -1418,7 +1427,7 @@ function renderChange() {
     button.setAttribute('aria-pressed', String(from.dep === mine.arrive.dep && from.line === mine.arrive.line && row.ride.dep === mine.leave.dep && row.ride.line === mine.leave.line));
     const to = el('span', 'change-to', `${row.ride.to.name} ${clock(row.ride.arr)}`);
     if (lastChange && trip.tight.deadline !== null && row.piece.arr > trip.tight.deadline + 59999) to.append(el('span', 'late', ' · för sent'));
-    button.append(el('span', 'board-time', clock(row.at)), modeSquare(row.ride.mode, describeModes([row.ride.mode])), lineBadge(row.ride), to, el('span', 'change-wait', `${row.wait} min`));
+    button.append(el('span', 'board-time', clock(row.at)), lineBadge(row.ride), to, el('span', 'change-wait', `${row.wait} min`));
     button.addEventListener('click', async () => {
       if (await aimFor(row.from, index, row.piece)) history.back();
     });

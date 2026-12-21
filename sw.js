@@ -2,7 +2,7 @@
 // Network first: a new version shows the next time the app is opened with a connection.
 // Requests to other hosts (SL, Trafiklab, Google) are never touched.
 
-const CACHE = 'shell-v19';
+const CACHE = 'shell-v20';
 const SHELL = [
   './',
   'index.html',

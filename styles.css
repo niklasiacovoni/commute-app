@@ -11,6 +11,7 @@
 @font-face { font-family: "JetBrains Mono"; font-weight: 500; font-display: swap; src: url("fonts/jetbrains-mono-latin-500-normal.woff2") format("woff2"); }
 
 :root {
+  --hairline: color-mix(in srgb, var(--text) 50%, transparent); /* the badges' outline */
   color-scheme: light dark;
   --bg: #efefec;           /* the band on top of a screen */
   --card: #ffffff;         /* the sheet */
@@ -562,15 +563,16 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 .trip-legs { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .trip .trip-legs { margin-top: 10px; }
 .leg-part { display: flex; align-items: center; gap: 7px; }
-.leg-dot { width: 3px; height: 3px; border-radius: 50%; background: var(--muted); }
+.leg-dot { width: 3px; height: 3px; border-radius: 50%; background: var(--muted); opacity: 0.25; } /* a quiet break between the parts */
 
-/* A square with the kind of traffic in it: outlined, like the dashboard's tiles. */
+/* A square with an icon in it (the walk): no fill, a hairline round it, like the line badges. */
 .mode {
   flex: none;
   display: grid;
   place-items: center;
   width: 28px; height: 28px;
-  border: 1px solid var(--outline);
+  box-sizing: border-box;
+  border: 0.5px solid var(--hairline);
   border-radius: var(--radius);
   color: var(--text);
 }
@@ -595,6 +597,14 @@ a.link { text-decoration: underline; text-underline-offset: 3px; }
 }
 
 .badge.plain { background: var(--ink); color: var(--ink-text); }
+
+/* A line's badge: the kind's icon on no fill, joined to the number in the line's colour, a hairline in half the
+   text colour round the whole badge (over the number too). */
+.kind-badge { position: relative; flex: none; display: inline-flex; align-items: stretch; height: 28px; border-radius: var(--radius); overflow: hidden; }
+.kind-badge::after { content: ''; position: absolute; inset: 0; border: 0.5px solid var(--hairline); border-radius: inherit; pointer-events: none; }
+.kind-badge .badge { border-radius: 0; }
+.kind-part { display: inline-flex; align-items: center; justify-content: center; width: 30px; color: var(--text); }
+.kind-part svg { flex: none; }
 
 /* A trip put together here: how long each change is, and what leaves after it. */
 .trip-changes { display: flex; flex-direction: column; gap: 6px; margin-top: 11px; }

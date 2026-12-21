@@ -9,10 +9,18 @@ const BY_MODE = {
   metro: '#3d3d3a',
   train: '#b5346e', // commuter trains
   tram: '#9a5b12',
-  bus: null, // ordinary buses have no colour of their own
+  bus: '#b4430a', // an ordinary bus: brick, the blue buses blue
   ship: '#0b6a8f',
   ferry: '#0b6a8f',
 };
+
+/** The kind in a word: lines 25 to 29 (Saltsjöbanan, Roslagsbanan) are local trains, not trams. */
+export function kindWord(mode, line) {
+  const number = parseInt(line, 10);
+  if (mode === 'tram') return number >= 25 && number <= 29 ? 'Lokaltåg' : 'Spårvagn';
+  if (mode === 'train') return number >= 40 && number <= 49 ? 'Pendeltåg' : 'Tåg';
+  return { metro: 'T-bana', bus: 'Buss', ship: 'Båt', ferry: 'Färja' }[mode] || 'Linje';
+}
 
 const LOCAL_LINES = {
   7: '#5f6368', // Spårväg City
